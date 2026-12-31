@@ -1,0 +1,305 @@
+/// Mumbai Metropolitan City Flythrough (10 seconds, 600 frames @ 60 fps).
+/// Golden-hour Arabian Sea aerial shot sweeping past Marine Drive's curving
+/// Queen's Necklace promenade, South Mumbai / Worli high-rises, and a
+/// Bandra-Worli Sea Link inspired cable-stayed bridge silhouette.
+namespace bloodshot.mumbai_flythrough
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+priv const DURATION_MS: u64 = 10000
+priv const DURATION_S: f32 = 10.0
+
+// Deterministic hash for building heights, styles, and lighting variation.
+@overflow(wrap)
+priv fn hash01(seed: u32) -> f32 {
+    let x = seed ^ (seed >> 13u32)
+    let y = x * 1274126177u32
+    let z = y ^ (y >> 16u32)
+    (z % 10000u32).to_f32() / 10000.0
+}
+
+// Marine Drive shoreline curve (bay opens toward -X / sunset).
+priv fn shore_x(z: f32) -> f32 {
+    // Sweeps inward in a graceful C-curve like Back Bay / Queen's Necklace.
+    let zn = z / 28.0
+    2.5 + zn * zn * 7.2
+}
+
+priv fn add_tower(
+    mut glass_mesh: bloodshot.Mesh3D,
+    mut concrete_mesh: bloodshot.Mesh3D,
+    mut lights_mesh: bloodshot.Mesh3D,
+    cx: f32,
+    cz: f32,
+    w: f32,
+    d: f32,
+    h: f32,
+    seed: u32,
+) {
+    let r = hash01(seed)
+    let base_xf = bloodshot.Transform3D.at(v(cx, h * 0.5, cz))
+
+    if r > 0.42 {
+        // Modern glass curtain-wall high-rise with setback crown
+        glass_mesh.push_box_xform(v(w, h, d), base_xf, 0.25)
+        let crown_h = h * (0.20 + 0.12 * hash01(seed + 17u32))
+        let crown_xf = bloodshot.Transform3D.at(v(cx, h + crown_h * 0.5, cz))
+        glass_mesh.push_box_xform(v(w * 0.72, crown_h, d * 0.72), crown_xf, 0.25)
+        // Rooftop spire / mechanical cap on tall hero towers
+        if h > 16.0 {
+            let cap_xf = bloodshot.Transform3D.at(v(cx, h + crown_h + 0.9, cz))
+            concrete_mesh.push_box_xform(v(w * 0.36, 1.8, d * 0.36), cap_xf, 0.5)
+        }
+    } else {
+        // Warm concrete residential / Art Deco Mumbai tower
+        concrete_mesh.push_box_xform(v(w, h, d), base_xf, 0.25)
+        let cap_xf = bloodshot.Transform3D.at(v(cx, h + 0.35, cz))
+        concrete_mesh.push_box_xform(v(w * 0.9, 0.7, d * 0.9), cap_xf, 0.5)
+    }
+
+    // Illuminated horizontal office/apartment window bands
+    let bands = (h / 2.2).to_u32()
+    for b in 1u32..bands {
+        let pick = hash01(seed * 31u32 + b * 19u32)
+        if pick > 0.48 {
+            let by = 1.6 + b.to_f32() * 2.1
+            let band_xf = bloodshot.Transform3D.at(v(cx, by, cz))
+            lights_mesh.push_box_xform(v(w + 0.08, 0.24, d + 0.08), band_xf, 1.0)
+        }
+    }
+}
+
+priv fn build_city() -> (bloodshot.Mesh3D, bloodshot.Mesh3D, bloodshot.Mesh3D, bloodshot.Mesh3D, bloodshot.Mesh3D, bloodshot.Mesh3D) {
+    let sea_mesh = bloodshot.Mesh3D {}
+    let road_mesh = bloodshot.Mesh3D {}
+    let glass_mesh = bloodshot.Mesh3D {}
+    let concrete_mesh = bloodshot.Mesh3D {}
+    let lights_mesh = bloodshot.Mesh3D {}
+    let bridge_mesh = bloodshot.Mesh3D {}
+
+    // 1. Arabian Sea plane
+    sea_mesh.push_box(v(-120.0, -0.35, -90.0), v(40.0, 0.0, 90.0), 0.05)
+
+    // 2. Mainland peninsula slab behind Marine Drive
+    road_mesh.push_box(v(4.0, -0.1, -90.0), v(95.0, 0.45, 90.0), 0.05)
+
+    // 3. Marine Drive curving promenade + Queen's Necklace warm streetlamps
+    let segments = 38u32
+    for i in 0u32..segments {
+        let z0 = -48.0 + i.to_f32() * 2.6
+        let z1 = z0 + 2.8
+        let zmid = (z0 + z1) * 0.5
+        let x0 = shore_x(z0)
+        let x1 = shore_x(z1)
+        let xmid = (x0 + x1) * 0.5
+        let dx = x1 - x0
+        let dz = z1 - z0
+        let yaw = std.f32.atan2(dx, dz)
+
+        let seg_xf = bloodshot.Transform3D.yaw(bloodshot.Transform3D.at(v(xmid + 1.4, 0.42, zmid)), yaw)
+        road_mesh.push_box_xform(v(3.4, 0.32, 3.0), seg_xf, 0.25)
+
+        // Glowing amber Queen's Necklace streetlamp bead
+        let lamp_xf = bloodshot.Transform3D.at(v(xmid + 0.15, 1.05, zmid))
+        lights_mesh.push_box_xform(v(0.28, 0.28, 0.28), lamp_xf, 1.0)
+    }
+
+    // 4. Nariman Point & South Mumbai skyline grid behind Marine Drive
+    let rows = 14u32
+    let cols = 5u32
+    for rz in 0u32..rows {
+        let z = -34.0 + rz.to_f32() * 5.2
+        let edge_x = shore_x(z)
+        for cx_i in 0u32..cols {
+            let seed = rz * 97u32 + cx_i * 313u32 + 11u32
+            let jx = (hash01(seed + 1u32) - 0.5) * 1.4
+            let jz = (hash01(seed + 2u32) - 0.5) * 1.2
+            let tx = edge_x + 5.8 + cx_i.to_f32() * 4.8 + jx
+            let tz = z + jz
+            let w = 2.0 + hash01(seed + 3u32) * 1.9
+            let d = 2.0 + hash01(seed + 4u32) * 1.9
+            // Hero skyscraper cluster rises near the center of Nariman Point
+            let dist_c = (z - 2.0).abs()
+            let skyline_boost = (1.0 - ui.clamp01(dist_c / 34.0)) * 14.0
+            let depth_boost = cx_i.to_f32() * 2.2
+            let h = 5.5 + hash01(seed + 5u32) * 10.5 + skyline_boost + depth_boost
+            add_tower(mut glass_mesh, mut concrete_mesh, mut lights_mesh, tx, tz, w, d, h, seed)
+        }
+    }
+
+    // 5. Bandra-Worli Sea Link inspired cable-stayed bridge across the bay
+    let bz = -36.0
+    let deck_xf = bloodshot.Transform3D.at(v(-16.0, 2.2, bz))
+    bridge_mesh.push_box_xform(v(42.0, 0.55, 2.2), deck_xf, 0.25)
+
+    // Twin iconic angled cable-stayed pylons
+    let pylon_xs: [f32; 2] = [-12.0, -21.0]
+    for p in 0u64..2u64 {
+        let px = pylon_xs[p]
+        let left_leg = bloodshot.Transform3D.pitch(
+            bloodshot.Transform3D.yaw(bloodshot.Transform3D.at(v(px, 6.2, bz - 1.1)), 0.0),
+            0.10,
+        )
+        let right_leg = bloodshot.Transform3D.pitch(
+            bloodshot.Transform3D.yaw(bloodshot.Transform3D.at(v(px, 6.2, bz + 1.1)), 0.0),
+            -0.10,
+        )
+        bridge_mesh.push_box_xform(v(0.65, 11.8, 0.55), left_leg, 0.25)
+        bridge_mesh.push_box_xform(v(0.65, 11.8, 0.55), right_leg, 0.25)
+        // Crossbar beacon
+        let top_xf = bloodshot.Transform3D.at(v(px, 11.8, bz))
+        bridge_mesh.push_box_xform(v(0.7, 0.6, 2.2), top_xf, 0.25)
+        lights_mesh.push_box_xform(v(0.35, 0.35, 0.35), bloodshot.Transform3D.at(v(px, 12.35, bz)), 1.0)
+    }
+
+    // Bridge deck edge glow lamps
+    for s in 0u32..14u32 {
+        let lx = -35.0 + s.to_f32() * 2.9
+        lights_mesh.push_box_xform(v(0.22, 0.16, 0.22), bloodshot.Transform3D.at(v(lx, 2.6, bz + 1.05)), 1.0)
+    }
+
+    (sea_mesh, road_mesh, glass_mesh, concrete_mesh, lights_mesh, bridge_mesh)
+}
+
+@derive(Copy)
+pub struct MumbaiRig {
+    priv sea: bloodshot.MeshId
+    priv road: bloodshot.MeshId
+    priv glass: bloodshot.MeshId
+    priv concrete: bloodshot.MeshId
+    priv lights: bloodshot.MeshId
+    priv bridge: bloodshot.MeshId
+    priv panel: bloodshot.MeshId
+}
+
+// Sweeping 10-second flying camera:
+// Starts low over the Arabian Sea looking across Marine Drive, banks past
+// the Queen's Necklace promenade, climbs alongside the Nariman Point towers,
+// and finishes with an elevated panoramic reveal toward the Sea Link bridge.
+priv fn camera(t: f32) -> bloodshot.Camera3D {
+    let u = ui.clamp01(t / DURATION_S)
+    let curve = bloodshot.ease_at(
+        bloodshot.Ease.Bezier { x1: 0.32, y1: 0.0, x2: 0.28, y2: 1.0 },
+        u,
+    )
+    let eye = v(
+        -22.0 + 18.0 * curve + (u * 3.14159).sin() * -4.0,
+        4.2 + 12.5 * curve,
+        34.0 - 44.0 * curve,
+    )
+    let aim = v(
+        10.5 - 6.0 * curve,
+        3.6 + 6.5 * curve,
+        12.0 - 30.0 * curve,
+    )
+    let dist = aim.sub(eye).length()
+    bloodshot.Camera3D.photograph(eye, aim, dist, 0.24, 0.32, 8.0)
+}
+
+priv fn expose(rig: MumbaiRig, mut s: bloodshot.Scene3D, open: bloodshot.Camera3D, close: bloodshot.Camera3D) {
+    s.begin_shutter(open, close, bloodshot.Trace3D {
+        spp: 8u32, bounces: 3u32, sample_key: .Some(409u64)
+        denoise_passes: 2u32, coverage_filter: 0.65
+        environment: v(0.11, 0.14, 0.22), exposure: 1.18
+        hdri: bloodshot.Environment3D { daylight: true, strength: 0.65, rotation: 0.75 }
+    })
+
+    // Glossy Arabian Sea catching sunset sky & Queen's Necklace reflections
+    s.instance(rig.sea, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.025, 0.075, 0.12), metallic: 0.12, roughness: 0.08
+        clearcoat: 0.85, coat_roughness: 0.06, coat_ior: 1.333
+    })
+
+    // Asphalt / coastal promenade concrete
+    s.instance(rig.road, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.12, 0.125, 0.135), roughness: 0.78
+    })
+
+    // Modern blue-bronze glass curtain walls
+    s.instance(rig.glass, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.16, 0.24, 0.32), metallic: 0.82, roughness: 0.14
+        clearcoat: 0.65, coat_roughness: 0.08, coat_ior: 1.52
+    })
+
+    // Warm Mumbai concrete / sandstone residential towers
+    s.instance(rig.concrete, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.46, 0.39, 0.33), roughness: 0.82
+    })
+
+    // Bandra-Worli Sea Link cables & white concrete pylons
+    s.instance(rig.bridge, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.68, 0.68, 0.70), metallic: 0.25, roughness: 0.45
+    })
+
+    // Queen's Necklace lamps & illuminated skyscraper window bands (pure emitter)
+    s.instance(rig.lights, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.0, 0.0, 0.0), roughness: 0.3
+        emission: v(5.8, 3.6, 1.45)
+    })
+
+    // Low golden-hour sun streaming across the Arabian Sea onto the skyline
+    s.directional(rig.panel, v(0.88, -0.26, -0.40).unit(), 1.2, v(14.5, 9.2, 5.4))
+}
+
+impl bloodshot.Painter for MumbaiRig {
+    fn draw(r: MumbaiRig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("mumbai_flythrough", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            let open = camera(t)
+            let close = camera(t + stage.shutter_s)
+            expose(r, mut stage.scene3d, open, close)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.06, bloom_threshold: 1.15, bloom_intensity: 0.085
+                bloom_radius_px: 22.0, vignette: 0.18
+            })
+        }
+    }
+}
+
+pub fn mumbai_flythrough_scene() -> bloodshot.Scene<MumbaiRig> fails { bloodshot.Error } {
+    let (sea_m, road_m, glass_m, concrete_m, lights_m, bridge_m) = build_city()
+    let g = bloodshot.Geometry3D {}
+    let rig = MumbaiRig {
+        sea: g.add(sea_m)
+        road: g.add(road_m)
+        glass: g.add(glass_m)
+        concrete: g.add(concrete_m)
+        lights: g.add(lights_m)
+        bridge: g.add(bridge_m)
+        panel: g.add(bloodshot.Mesh3D.panel())
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("ArabianSea")
+    seq.seek(bloodshot.ms(3200))
+    let _ = seq.beat("MarineDrive")
+    seq.seek(bloodshot.ms(6800))
+    let _ = seq.beat("SkylineCanyon")
+    seq.seek(bloodshot.ms(DURATION_MS))
+    bloodshot.Scene<MumbaiRig> {
+        title: "Mumbai Flythrough", duration_ns: bloodshot.ms(DURATION_MS)
+        rig: move rig, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        tl: seq.compile_timeline()?
+        audio: []
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        bloodshot.run_scene_cli(mumbai_flythrough_scene()?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("Mumbai Flythrough: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}
