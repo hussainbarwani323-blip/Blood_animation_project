@@ -1,0 +1,6 @@
+[submodule "external/blood"]
+	path = external/blood
+	url = https://github.com/anomalyco/blood.git
+[submodule "external/bloodshot"]
+	path = external/bloodshot
+	url = https://github.com/anomalyco/bloodshot.git

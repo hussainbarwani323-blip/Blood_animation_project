@@ -1,0 +1,82 @@
+name: Render on Kaggle GPU
+
+on:
+  workflow_dispatch:
+    inputs:
+      scene:
+        description: "Scene name in scenes/ (without .blood)"
+        required: true
+        default: "test_cube"
+      from_frame:
+        description: "Start frame (inclusive)"
+        required: false
+        default: "0"
+      duration:
+        description: "Chunk duration in seconds"
+        required: false
+        default: "5"
+      fps:
+        description: "Frames per second"
+        required: false
+        default: "60"
+      trace:
+        description: "Bloodshot path tracer backend (auto, vulkan, wgpu, cpu)"
+        required: false
+        default: "auto"
+      nvenc:
+        description: "Use NVIDIA NVENC hardware encoding"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  render-kaggle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Kaggle CLI
+        run: pip install --upgrade kaggle
+
+      - name: Push scene to Kaggle GPU and download MP4
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KAGGLE_USERNAME:-}" ]; then
+            echo "error: GitHub secret KAGGLE_USERNAME is not set" >&2
+            exit 1
+          fi
+          if [ -z "${KAGGLE_KEY:-}" ] && [ -z "${KAGGLE_API_TOKEN:-}" ]; then
+            echo "error: Neither KAGGLE_KEY nor KAGGLE_API_TOKEN is set in GitHub secrets" >&2
+            exit 1
+          fi
+          EXTRA_FLAGS=""
+          if [ "${{ inputs.nvenc }}" = "true" ]; then
+            EXTRA_FLAGS="--nvenc"
+          fi
+          python3 render_on_kaggle.py \
+            --scene "${{ inputs.scene }}" \
+            --from-frame "${{ inputs.from_frame }}" \
+            --duration "${{ inputs.duration }}" \
+            --fps "${{ inputs.fps }}" \
+            --trace "${{ inputs.trace }}" \
+            --skip-blood-clone \
+            $EXTRA_FLAGS
+
+      - name: Upload rendered MP4 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-${{ inputs.scene }}
+          path: output/*.mp4
+          retention-days: 14
