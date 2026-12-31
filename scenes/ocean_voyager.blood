@@ -1,0 +1,377 @@
+/// Ocean Voyager. A lone man standing at the bow of a ship in the middle of the ocean.
+/// Authored natively in Blood + Bloodshot with celadon-grade path tracing (spp: 48, 5 bounces, AgX).
+namespace bloodshot.ocean_voyager
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn p(r: f32, h: f32) -> bloodshot.Profile3D { bloodshot.profile3d(r, h) }
+
+priv const DURATION_MS: u64 = 2000
+
+priv fn push_mesh_xf(mut dst: bloodshot.Mesh3D, src: bloodshot.Mesh3D, xf: bloodshot.Transform3D) {
+    let base = dst.positions.len()
+    let n = src.positions.len()
+    for i in 0u64..n {
+        let wp = xf.point(src.positions[i])
+        let wn = xf.vector(src.normals[i]).unit()
+        dst.vertex(wp, wn, src.uvs[i].u, src.uvs[i].v)
+    }
+    let idx_n = src.indices.len()
+    let k = 0u64
+    while k + 2u64 < idx_n {
+        dst.triangle(base + src.indices[k].to_u64(), base + src.indices[k + 1u64].to_u64(), base + src.indices[k + 2u64].to_u64())
+        k += 3u64
+    }
+}
+
+priv fn deck_half_width(z: f32) -> f32 {
+    let t_bow = ui.clamp01((z + 11.2) / 14.5)
+    0.10 + 2.35 * std.f32.pow(t_bow, 0.62)
+}
+
+priv fn deck_sheer(z: f32) -> f32 {
+    let t_bow = ui.clamp01((z + 11.2) / 14.5)
+    (1.0 - t_bow) * (1.0 - t_bow) * 0.52
+}
+
+priv fn build_ocean() -> bloodshot.Mesh3D {
+    let ocean = bloodshot.Mesh3D {}
+    // Vast sculpted open-ocean swells extending far to the horizon.
+    let nx = 80u64
+    let nz = 80u64
+    let span = 280.0
+    for iz in 0u64..=nz {
+        let fz = iz.to_f32() / nz.to_f32()
+        let z = -255.0 + fz * span
+        for ix in 0u64..=nx {
+            let fx = ix.to_f32() / nx.to_f32()
+            let x = -140.0 + fx * span
+            let w1 = (x * 0.14 + z * 0.09).sin() * 0.42
+            let w2 = (x * 0.27 - z * 0.21).sin() * 0.18
+            let w3 = (x * 0.58 + z * 0.44).cos() * 0.08
+            let w4 = (x * 1.25 - z * 0.96).sin() * 0.03
+            let y = -1.65 + w1 + w2 + w3 + w4
+
+            let dx = 0.42 * 0.14 * (x * 0.14 + z * 0.09).cos()
+                   + 0.18 * 0.27 * (x * 0.27 - z * 0.21).cos()
+                   - 0.08 * 0.58 * (x * 0.58 + z * 0.44).sin()
+                   + 0.03 * 1.25 * (x * 1.25 - z * 0.96).cos()
+            let dz = 0.42 * 0.09 * (x * 0.14 + z * 0.09).cos()
+                   - 0.18 * 0.21 * (x * 0.27 - z * 0.21).cos()
+                   - 0.08 * 0.44 * (x * 0.58 + z * 0.44).sin()
+                   - 0.03 * 0.96 * (x * 1.25 - z * 0.96).cos()
+            let n = v(-dx, 1.0, -dz).unit()
+            ocean.vertex(v(x, y, z), n, fx * 22.0, fz * 22.0)
+        }
+    }
+    let stride = nx + 1u64
+    for iz in 0u64..nz {
+        for ix in 0u64..nx {
+            let a = iz * stride + ix
+            let b = a + 1u64
+            let c = a + stride
+            let d = c + 1u64
+            ocean.triangle(a, c, b)
+            ocean.triangle(b, c, d)
+        }
+    }
+    ocean
+}
+
+priv fn build_ship() -> (bloodshot.Mesh3D, bloodshot.Mesh3D, bloodshot.Mesh3D, bloodshot.Mesh3D) {
+    let hull = bloodshot.Mesh3D {}
+    let deck = bloodshot.Mesh3D {}
+    let rail = bloodshot.Mesh3D {}
+    let lamp = bloodshot.Mesh3D {}
+
+    // Smooth continuous curved foredeck mesh (no stair-step seams).
+    let slices = 32u64
+    for s in 0u64..=slices {
+        let u = s.to_f32() / slices.to_f32()
+        let z = 7.0 - u * 18.2
+        let hw = deck_half_width(z)
+        let y = deck_sheer(z)
+        deck.vertex(v(-hw, y, z), v(0.0, 1.0, 0.0), 0.0, u * 10.0)
+        deck.vertex(v(hw, y, z), v(0.0, 1.0, 0.0), 1.0, u * 10.0)
+
+        // Smooth flared hull walls going down into the ocean
+        hull.vertex(v(-hw - 0.06, y + 0.04, z), v(-0.92, 0.38, 0.0).unit(), 0.0, u * 10.0)
+        hull.vertex(v(-hw * 0.72, -2.1, z), v(-0.92, -0.38, 0.0).unit(), 1.0, u * 10.0)
+        hull.vertex(v(hw + 0.06, y + 0.04, z), v(0.92, 0.38, 0.0).unit(), 0.0, u * 10.0)
+        hull.vertex(v(hw * 0.72, -2.1, z), v(0.92, -0.38, 0.0).unit(), 1.0, u * 10.0)
+    }
+    for s in 0u64..slices {
+        let d0 = s * 2u64
+        deck.triangle(d0, d0 + 1u64, d0 + 2u64)
+        deck.triangle(d0 + 1u64, d0 + 3u64, d0 + 2u64)
+
+        let h0 = s * 4u64
+        // Left hull side
+        hull.triangle(h0, h0 + 4u64, h0 + 1u64)
+        hull.triangle(h0 + 1u64, h0 + 4u64, h0 + 5u64)
+        // Right hull side
+        hull.triangle(h0 + 2u64, h0 + 3u64, h0 + 6u64)
+        hull.triangle(h0 + 3u64, h0 + 7u64, h0 + 6u64)
+    }
+
+    // Subtle brushed-steel bow railing curving cleanly to the pointed prow
+    let posts = 11u64
+    for i in 0u64..posts {
+        let z = 2.8 - i.to_f32() * 1.32
+        let hw = deck_half_width(z) - 0.07
+        let y = deck_sheer(z)
+
+        rail.push_box_xform(v(0.042, 0.94, 0.042), bloodshot.Transform3D.at(v(-hw, y + 0.47, z)), 1.0)
+        rail.push_box_xform(v(0.042, 0.94, 0.042), bloodshot.Transform3D.at(v(hw, y + 0.47, z)), 1.0)
+
+        if i + 1u64 < posts {
+            let z2 = 2.8 - (i + 1u64).to_f32() * 1.32
+            let hw2 = deck_half_width(z2) - 0.07
+            let y2 = deck_sheer(z2)
+            let zm = (z + z2) * 0.5
+            let ym = (y + y2) * 0.5
+            let dz = z2 - z
+            let dx = hw2 - hw
+            let seg = std.f32.sqrt(dx * dx + dz * dz) + 0.05
+            let yaw = std.f32.atan2(dx, dz)
+
+            let r_top = bloodshot.Transform3D.yaw(bloodshot.Transform3D.at(v((hw + hw2) * 0.5, ym + 0.94, zm)), yaw)
+            rail.push_box_xform(v(0.052, 0.042, seg), r_top, 1.0)
+            let r_mid = bloodshot.Transform3D.yaw(bloodshot.Transform3D.at(v((hw + hw2) * 0.5, ym + 0.50, zm)), yaw)
+            rail.push_box_xform(v(0.032, 0.032, seg), r_mid, 1.0)
+
+            let l_top = bloodshot.Transform3D.yaw(bloodshot.Transform3D.at(v(-(hw + hw2) * 0.5, ym + 0.94, zm)), -yaw)
+            rail.push_box_xform(v(0.052, 0.042, seg), l_top, 1.0)
+            let l_mid = bloodshot.Transform3D.yaw(bloodshot.Transform3D.at(v(-(hw + hw2) * 0.5, ym + 0.50, zm)), -yaw)
+            rail.push_box_xform(v(0.032, 0.032, seg), l_mid, 1.0)
+        }
+    }
+
+    // Small glowing brass bow lantern mounted on the right railing ahead of the man
+    let lz = -5.65
+    let lx = deck_half_width(lz) - 0.07
+    let ly = deck_sheer(lz) + 1.12
+    hull.push_box_xform(v(0.16, 0.06, 0.16), bloodshot.Transform3D.at(v(lx, ly - 0.13, lz)), 1.0)
+    hull.push_box_xform(v(0.18, 0.07, 0.18), bloodshot.Transform3D.at(v(lx, ly + 0.13, lz)), 1.0)
+    lamp.push_box_xform(v(0.11, 0.19, 0.11), bloodshot.Transform3D.at(v(lx, ly, lz)), 1.0)
+
+    (hull, deck, rail, lamp)
+}
+
+priv fn build_man() -> (bloodshot.Mesh3D, bloodshot.Mesh3D, bloodshot.Mesh3D) {
+    let coat = bloodshot.Mesh3D {}
+    let pants = bloodshot.Mesh3D {}
+    let skin = bloodshot.Mesh3D {}
+
+    let base_z = -4.2
+    let deck_y = deck_sheer(base_z)
+
+    // Smooth dark wool greatcoat / peacoat with rounded shoulders and high collar
+    let torso_profile = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.255, 0.0), p(0.265, 0.10), p(0.23, 0.28),
+        p(0.19, 0.48), p(0.205, 0.62), p(0.245, 0.74), p(0.225, 0.81),
+        p(0.16, 0.855), p(0.115, 0.89), p(0.108, 0.96), p(0.088, 0.98), p(0.0, 0.98)
+    ], 48u64)
+    push_mesh_xf(mut coat, torso_profile, bloodshot.Transform3D.scaled(bloodshot.Transform3D.at(v(0.0, deck_y + 0.64, base_z)), 1.08, 1.0, 0.74))
+
+    // Seamless tailored shoulder caps blending torso to sleeves
+    let shoulder_ball = bloodshot.Mesh3D.sphere(0.078, 3u64)
+    push_mesh_xf(mut coat, shoulder_ball, bloodshot.Transform3D.scaled(bloodshot.Transform3D.at(v(-0.215, deck_y + 1.385, base_z)), 1.05, 0.88, 0.90))
+    push_mesh_xf(mut coat, shoulder_ball, bloodshot.Transform3D.scaled(bloodshot.Transform3D.at(v(0.215, deck_y + 1.385, base_z)), 1.05, 0.88, 0.90))
+
+    // Properly oriented sleeves: wider at the shoulder (top), tapered to wrist cuff (bottom)
+    let sleeve = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.056, 0.0), p(0.062, 0.08), p(0.070, 0.26),
+        p(0.082, 0.48), p(0.090, 0.60), p(0.070, 0.64), p(0.0, 0.64)
+    ], 32u64)
+    let left_arm = bloodshot.Transform3D.rotated_about(
+        bloodshot.Transform3D.at(v(-0.285, deck_y + 0.80, base_z + 0.01)),
+        v(0.0, 0.0, 1.0),
+        -0.09,
+    )
+    push_mesh_xf(mut coat, sleeve, left_arm)
+
+    let right_arm = bloodshot.Transform3D.rotated_about(
+        bloodshot.Transform3D.at(v(0.285, deck_y + 0.80, base_z - 0.01)),
+        v(0.0, 0.0, 1.0),
+        0.10,
+    )
+    push_mesh_xf(mut coat, sleeve, right_arm)
+
+    // Subtle hands peeking at cuffs
+    let hand = bloodshot.Mesh3D.sphere(0.044, 2u64)
+    push_mesh_xf(mut skin, hand, bloodshot.Transform3D.at(v(-0.285, deck_y + 0.785, base_z + 0.01)))
+    push_mesh_xf(mut skin, hand, bloodshot.Transform3D.at(v(0.285, deck_y + 0.785, base_z - 0.01)))
+
+    // Trousers / boots firmly planted on the deck
+    let leg = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.080, 0.0), p(0.076, 0.14), p(0.070, 0.34),
+        p(0.084, 0.58), p(0.102, 0.80), p(0.0, 0.80)
+    ], 36u64)
+    push_mesh_xf(mut pants, leg, bloodshot.Transform3D.at(v(-0.10, deck_y, base_z + 0.02)))
+    push_mesh_xf(mut pants, leg, bloodshot.Transform3D.at(v(0.10, deck_y, base_z - 0.02)))
+
+    // Smooth neck & head silhouette
+    let neck = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.056, 0.0), p(0.054, 0.10), p(0.0, 0.10)
+    ], 28u64)
+    push_mesh_xf(mut skin, neck, bloodshot.Transform3D.at(v(0.0, deck_y + 1.56, base_z - 0.01)))
+
+    let head = bloodshot.Mesh3D.sphere(0.106, 3u64)
+    push_mesh_xf(mut skin, head, bloodshot.Transform3D.scaled(bloodshot.Transform3D.at(v(0.0, deck_y + 1.73, base_z - 0.01)), 0.92, 1.08, 0.98))
+
+    // Full back-of-head hair volume so the rear silhouette looks completely natural
+    let hair = bloodshot.Mesh3D.sphere(0.111, 3u64)
+    push_mesh_xf(mut pants, hair, bloodshot.Transform3D.scaled(bloodshot.Transform3D.at(v(0.0, deck_y + 1.755, base_z + 0.016)), 0.95, 1.02, 0.98))
+
+    (coat, pants, skin)
+}
+
+@derive(Copy)
+pub struct VoyagerRig {
+    priv ocean: bloodshot.MeshId
+    priv hull: bloodshot.MeshId
+    priv deck: bloodshot.MeshId
+    priv rail: bloodshot.MeshId
+    priv lamp: bloodshot.MeshId
+    priv coat: bloodshot.MeshId
+    priv pants: bloodshot.MeshId
+    priv skin: bloodshot.MeshId
+    priv sky_glow: bloodshot.MeshId
+    priv panel: bloodshot.MeshId
+}
+
+priv fn camera() -> bloodshot.Camera3D {
+    let eye = v(1.38, 1.58, -1.05)
+    let aim = v(-0.04, 1.30, -4.35)
+    let dist = aim.sub(eye).length()
+    bloodshot.Camera3D.photograph(eye, aim, dist, 0.24, 0.44, 5.6)
+}
+
+priv fn expose(rig: VoyagerRig, mut s: bloodshot.Scene3D) {
+    let cam = camera()
+    // Pure open-ocean twilight environment (no daylight city/mountain HDRI).
+    s.begin_shutter(cam, cam, bloodshot.Trace3D {
+        spp: 48u32, bounces: 5u32, sample_key: .Some(521u64)
+        denoise_passes: 3u32, coverage_filter: 0.62
+        environment: v(0.048, 0.072, 0.125), exposure: 1.28
+    })
+
+    // Low golden-hour sun disk hovering over the open ocean horizon
+    s.instance(rig.sky_glow, bloodshot.Transform3D.at(v(-24.0, 7.5, -215.0)), bloodshot.Material3D {
+        albedo: v(0.0, 0.0, 0.0), emission: v(5.4, 2.4, 0.78)
+    })
+
+    // Deep glossy open ocean catching the warm sunset horizon glow
+    s.instance(rig.ocean, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.014, 0.042, 0.078), metallic: 0.10, roughness: 0.11
+        clearcoat: 0.94, coat_roughness: 0.06, coat_ior: 1.333
+    })
+
+    // Dark navy painted steel ship hull
+    s.instance(rig.hull, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.045, 0.056, 0.074), metallic: 0.35, roughness: 0.44
+        clearcoat: 0.22, coat_roughness: 0.28
+    })
+
+    // Damp warm teak wooden deck reflecting the bow lantern and sunset
+    s.instance(rig.deck, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.24, 0.145, 0.088), roughness: 0.38
+        clearcoat: 0.38, coat_roughness: 0.16, coat_ior: 1.48
+    })
+
+    // Brushed steel railing catching warm golden edge highlights
+    s.instance(rig.rail, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.74, 0.77, 0.80), metallic: 0.86, roughness: 0.24
+    })
+
+    // Glowing brass bow lantern (pure emitter)
+    s.instance(rig.lamp, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.0, 0.0, 0.0), emission: v(16.0, 9.2, 3.6)
+    })
+
+    // Dark matte wool greatcoat
+    s.instance(rig.coat, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.07, 0.082, 0.105), roughness: 0.84
+    })
+
+    // Dark trousers / hair
+    s.instance(rig.pants, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.032, 0.034, 0.042), roughness: 0.76
+    })
+
+    // Warm skin tone
+    s.instance(rig.skin, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.56, 0.38, 0.28), roughness: 0.56
+    })
+
+    // Low golden-hour sun ahead past the horizon for crisp dramatic rim backlight
+    s.directional(rig.panel, v(-0.22, -0.14, 0.96).unit(), 1.8, v(20.0, 12.2, 6.4))
+
+    // Cool ocean-sky fill card from camera left for clean coat sculpting
+    s.area_light(rig.panel, v(-3.8, 3.4, -1.0), v(0.0, 1.15, -4.2), v(0.0, 1.0, 0.0), 3.6, 3.2, v(26.0, 42.0, 72.0))
+
+    // Warm soft lantern bounce illuminating the deck and right side of his coat
+    s.area_light(rig.panel, v(1.12, 1.25, -5.65), v(0.0, 1.05, -4.2), v(0.0, 1.0, 0.0), 0.36, 0.36, v(85.0, 48.0, 20.0))
+}
+
+impl bloodshot.Painter for VoyagerRig {
+    fn draw(r: VoyagerRig, _sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("ocean_voyager", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            expose(r, mut stage.scene3d)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.06, bloom_threshold: 1.35, bloom_intensity: 0.06
+                bloom_radius_px: 20.0, vignette: 0.20
+            })
+        }
+    }
+}
+
+pub fn ocean_voyager_scene() -> bloodshot.Scene<VoyagerRig> fails { bloodshot.Error } {
+    let ocean_m = build_ocean()
+    let (hull_m, deck_m, rail_m, lamp_m) = build_ship()
+    let (coat_m, pants_m, skin_m) = build_man()
+    let sky_glow_m = bloodshot.Mesh3D.sphere(14.0, 3u64)
+    let g = bloodshot.Geometry3D {}
+    let rig = VoyagerRig {
+        ocean: g.add(ocean_m)
+        hull: g.add(hull_m)
+        deck: g.add(deck_m)
+        rail: g.add(rail_m)
+        lamp: g.add(lamp_m)
+        coat: g.add(coat_m)
+        pants: g.add(pants_m)
+        skin: g.add(skin_m)
+        sky_glow: g.add(sky_glow_m)
+        panel: g.add(bloodshot.Mesh3D.panel())
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Horizon")
+    seq.seek(bloodshot.ms(DURATION_MS))
+    bloodshot.Scene<VoyagerRig> {
+        title: "Ocean Voyager", duration_ns: bloodshot.ms(DURATION_MS)
+        rig: move rig, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        tl: seq.compile_timeline()?
+        audio: []
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        bloodshot.run_scene_cli(ocean_voyager_scene()?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("Ocean Voyager: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}
