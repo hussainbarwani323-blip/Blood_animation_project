@@ -1,0 +1,145 @@
+/// Oxblood. A slow camera move around a glazed red vase with gold details.
+/// Path traced, 3 seconds. Try --set glaze=0.4 for a softer shine.
+namespace bloodshot.oxblood
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn p(radius: f32, height: f32) -> bloodshot.Profile3D { bloodshot.profile3d(radius, height) }
+
+priv fn vase() -> bloodshot.Mesh3D {
+    // Foot, belly, neck, lip, then the inside back down to the floor.
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.05), p(0.38, 0.05), p(0.42, 0.0), p(0.52, 0.0), p(0.56, 0.06)
+        p(0.74, 0.28), p(0.86, 0.60), p(0.84, 0.92), p(0.68, 1.22)
+        p(0.42, 1.46), p(0.30, 1.66), p(0.29, 1.88), p(0.34, 2.02), p(0.40, 2.10)
+        p(0.38, 2.13), p(0.35, 2.11)
+        p(0.29, 2.02), p(0.24, 1.88), p(0.25, 1.66), p(0.37, 1.43)
+        p(0.62, 1.20), p(0.78, 0.92), p(0.80, 0.60), p(0.68, 0.30), p(0.50, 0.13), p(0.0, 0.11)
+    ], 144)
+}
+
+priv fn pearl() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.0725, 0.0095), p(0.14, 0.0375), p(0.198, 0.082), p(0.2425, 0.14)
+        p(0.2705, 0.2075), p(0.28, 0.28), p(0.2705, 0.3525), p(0.2425, 0.42)
+        p(0.198, 0.478), p(0.14, 0.5225), p(0.0725, 0.5505), p(0.0, 0.56)
+    ], 144)
+}
+
+priv const GLAZE: f64 = 0.12
+
+@derive(Copy)
+priv struct Settings {
+    glaze: f32
+}
+
+priv fn controls(mut params: bloodshot.FilmParams) -> Settings fails { bloodshot.Error } {
+    let glaze = params.float(bloodshot.FloatParam {
+        name: "glaze", domain: .Look, initial: GLAZE, min: 0.05, max: 0.8
+        help: "Coat roughness of the vase"
+    })?
+    Settings { glaze: glaze.to_f32() }
+}
+
+@derive(Copy)
+pub struct Still {
+    priv settings: Settings
+    priv body: bloodshot.MeshId
+    priv band: bloodshot.MeshId
+    priv orb: bloodshot.MeshId
+    priv sweep: bloodshot.MeshId
+    priv card: bloodshot.MeshId
+}
+
+priv fn camera(t: f32) -> bloodshot.Camera3D {
+    let u = bloodshot.ease_at(bloodshot.Ease.Bezier { x1: 0.38, y1: 0.0, x2: 0.21, y2: 1.0 },
+        ui.clamp01(t / bloodshot.secs(bloodshot.ms(3000))))
+    let eye = v(-2.3 + 3.6*u, 2.4 + 0.5*u, 6.4 - 0.6*u)
+    let aim = v(0.15, 0.98, 0.0)
+    let forward = aim.sub(eye).unit()
+    // Focus on the front of the belly.
+    let radial = v(eye.x, 0.0, eye.z).unit()
+    let front = radial.mul(0.86).add(v(0.0, 0.75, 0.0))
+    let distance = front.sub(eye).dot(forward)
+    bloodshot.Camera3D.photograph(eye, aim, distance, 0.24, 0.49, 4.0)
+}
+
+priv fn expose(still: Still, mut s: bloodshot.Scene3D, open: bloodshot.Camera3D, close: bloodshot.Camera3D) {
+    s.begin_shutter(open, close, bloodshot.Trace3D {
+        spp: 32u32, bounces: 6u32, sample_key: .Some(191u64)
+        denoise_passes: 3u32, coverage_filter: 0.62
+        environment: v(0.032, 0.038, 0.043), exposure: 1.15
+    })
+    let glazed = bloodshot.Material3D {
+        albedo: v(0.23, 0.012, 0.01), roughness: 0.35, base_ior: 1.46
+        clearcoat: 0.8, coat_roughness: still.settings.glaze, coat_ior: 1.5
+    }
+    let gold = bloodshot.Material3D {
+        albedo: v(0.83, 0.55, 0.18), metallic: 1.0, roughness: 0.2
+    }
+    s.instance(still.body, bloodshot.Transform3D {}, glazed)
+    s.instance(still.band, bloodshot.Transform3D.at(v(0.0, 0.055, 0.0)), gold)
+    s.instance(still.orb, bloodshot.Transform3D.at(v(1.2, 0.0, 0.55)), gold)
+    s.instance(still.sweep, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.029, 0.033, 0.042), roughness: 0.55
+    })
+
+    let up = v(0.0, 1.0, 0.0)
+    let target = v(0.0, 1.0, 0.0)
+    // Warm key light, cool rim light.
+    s.area_light(still.card, v(-2.85, 4.4, 2.45), target, up, 2.9, 3.85, v(159.0, 140.0, 108.0))
+    s.area_light(still.card, v(2.89, 3.6, -1.6), target, up, 0.83, 3.43, v(80.0, 105.0, 150.0))
+}
+
+impl bloodshot.Painter for Still {
+    fn draw(r: Still, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("oxblood", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            expose(r, mut stage.scene3d, camera(t), camera(t + stage.shutter_s))
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.03, bloom_threshold: 1.45, bloom_intensity: 0.042
+                bloom_radius_px: 18.0, vignette: 0.16
+            })
+        }
+    }
+}
+
+priv fn film(settings: Settings) -> bloodshot.Scene<Still> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let still = Still {
+        settings,
+        body: g.add(vase()), band: g.add(bloodshot.Mesh3D.ring(0.545, 0.575, 0.037, 0.006, 144))
+        orb: g.add(pearl())
+        sweep: g.add(bloodshot.Mesh3D.cyclorama(30.0, 10.0, -8.0, 3.6, 12.0))
+        card: g.add(bloodshot.Mesh3D.panel())
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Open")
+    seq.seek(bloodshot.ms(1500))
+    let _ = seq.beat("Turn")
+    seq.seek(bloodshot.ms(3000))
+    bloodshot.Scene<Still> {
+        title: "Oxblood", duration_ns: bloodshot.ms(3000), rig: move still, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+priv fn bind_controls(mut p: bloodshot.FilmParams) -> Result<Settings, bloodshot.Error> {
+    try { .Ok(controls(mut p)?) } catch { e => .Err(e) }
+}
+
+priv fn build_film(s: Settings) -> Result<bloodshot.Scene<Still>, bloodshot.Error> {
+    try { .Ok(film(s)?) } catch { e => .Err(e) }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    bloodshot.run_parametric_cli(args, bind_controls, build_film)
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}
