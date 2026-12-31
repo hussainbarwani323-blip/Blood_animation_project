@@ -239,6 +239,14 @@ def main() -> int:
             break
         if state in ("error", "cancelled"):
             print(f"error: Kaggle kernel ended with state '{state}'.", file=sys.stderr)
+            try:
+                run_kaggle(["kernels", "output", kernel_id, "-p", str(OUTPUT_DIR)])
+                for log_file in sorted(OUTPUT_DIR.glob("*.log")):
+                    print(f"=== {log_file.name} (tail) ===", flush=True)
+                    lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+                    print("\n".join(lines[-80:]), flush=True)
+            except Exception as exc:
+                print(f"warning: could not fetch kernel log: {exc}", file=sys.stderr)
             return 1
         time.sleep(args.poll_interval)
 
