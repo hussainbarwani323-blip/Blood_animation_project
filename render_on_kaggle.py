@@ -244,7 +244,7 @@ def main() -> int:
                 for log_file in sorted(OUTPUT_DIR.glob("*.log")):
                     print(f"=== {log_file.name} (tail) ===", flush=True)
                     lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
-                    print("\n".join(lines[-80:]), flush=True)
+                    print("\n".join(lines[-220:]), flush=True)
             except Exception as exc:
                 print(f"warning: could not fetch kernel log: {exc}", file=sys.stderr)
             return 1
