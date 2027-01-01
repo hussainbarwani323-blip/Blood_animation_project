@@ -20,6 +20,7 @@ OUT_PATH=""
 STILLS_ONLY=0
 USE_NVENC=0
 SKIP_DEPS=0
+NO_VERIFY=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -30,6 +31,7 @@ while [ $# -gt 0 ]; do
         --stills-only) STILLS_ONLY=1; shift ;;
         --nvenc)       USE_NVENC=1; shift ;;
         --skip-deps)   SKIP_DEPS=1; shift ;;
+        --no-verify)   NO_VERIFY=1; shift ;;
         -h|--help)
             sed -n '3,13p' "$0"
             exit 0
@@ -106,8 +108,12 @@ if [ ! -f "$ROOT_DIR/external/bloodshot/scripts/bloodshot" ]; then
 fi
 "$ROOT_DIR/scripts/scene.sh" setup
 
-echo "=== [4/6] Verifying scene '$SCENE_NAME' on CPU ==="
-"$ROOT_DIR/scripts/scene.sh" verify "$SCENE_NAME" || echo "WARNING: verify reported findings; continuing to render anyway."
+if [ "$NO_VERIFY" -eq 0 ]; then
+    echo "=== [4/6] Verifying scene '$SCENE_NAME' on CPU ==="
+    "$ROOT_DIR/scripts/scene.sh" verify "$SCENE_NAME" || echo "WARNING: verify reported findings; continuing to render anyway."
+else
+    echo "=== [4/6] Skipping CPU verify (--no-verify) ==="
+fi
 
 mkdir -p "$ROOT_DIR/renders/$SCENE_NAME"
 echo "=== [5/6] Exporting keyframe stills for visual check ==="
@@ -123,6 +129,9 @@ mkdir -p "$(dirname -- "$OUT_PATH")"
 EXTRA_ARGS=(--from "$FROM_FRAME" --to "$TO_FRAME")
 if [ "$USE_NVENC" -eq 1 ]; then
     EXTRA_ARGS+=(--backend nvenc)
+fi
+if [ "$NO_VERIFY" -eq 1 ]; then
+    EXTRA_ARGS+=(--no-verify)
 fi
 
 "$ROOT_DIR/scripts/scene.sh" render "$SCENE_NAME" "$OUT_PATH" "${EXTRA_ARGS[@]}"
