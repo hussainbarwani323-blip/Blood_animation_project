@@ -1,0 +1,886 @@
+/// LAST BELL — 60-second 2D noir-vector zombie story (1920x1080 @ 60 fps, 3,600 frames).
+/// Logical stage: 960 x 540 points (renders 1920 x 1080 at 2x, 16-bit deep linear grading).
+/// Structure follows the universal-story-animation blueprint: cold open, rewind + motif plant,
+/// rule (they hunt by sound), stealth escalation, chase escalation, darkest beat, motif payoff, stinger.
+namespace bloodshot.last_bell_trailer
+
+priv const W: f32 = 960.0
+priv const H: f32 = 540.0
+priv const CX: f32 = 480.0
+priv const TOTAL_BEATS: u64 = 120
+
+// One shared 120 BPM clock: 1 beat = 0.5 s = 30 frames. 120 beats = 60.0 s exact.
+priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(120.0) }
+priv fn bt(n: u64) -> u64 { clock().beat_ns(n) }
+
+// Tinted inks and palette (no pure black). One accent hue per act.
+priv const NIGHT: ui.Color = ui.Color.srgb(12u8, 14u8, 25u8, 1.0)
+priv const SLATE: ui.Color = ui.Color.srgb(34u8, 46u8, 62u8, 1.0)
+priv const TEAL_DARK: ui.Color = ui.Color.srgb(17u8, 33u8, 44u8, 1.0)
+priv const INK: ui.Color = ui.Color.srgb(22u8, 21u8, 34u8, 1.0)
+priv const INK2: ui.Color = ui.Color.srgb(30u8, 29u8, 46u8, 1.0)
+priv const ASH: ui.Color = ui.Color.srgb(62u8, 64u8, 82u8, 1.0)
+priv const SHADOW: ui.Color = ui.Color.srgb(9u8, 8u8, 18u8, 1.0)
+priv const CRIM: ui.Color = ui.Color.srgb(218u8, 58u8, 62u8, 1.0)
+priv const CRIM_DARK: ui.Color = ui.Color.srgb(66u8, 17u8, 28u8, 1.0)
+priv const AMBER: ui.Color = ui.Color.srgb(255u8, 170u8, 72u8, 1.0)
+priv const DAWN: ui.Color = ui.Color.srgb(255u8, 196u8, 140u8, 1.0)
+priv const PLUM: ui.Color = ui.Color.srgb(74u8, 40u8, 72u8, 1.0)
+priv const BRASS: ui.Color = ui.Color.srgb(226u8, 170u8, 76u8, 1.0)
+priv const EYE: ui.Color = ui.Color.srgb(128u8, 236u8, 120u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(244u8, 238u8, 226u8, 1.0)
+priv const MUTED: ui.Color = ui.Color.srgb(160u8, 168u8, 184u8, 1.0)
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+// Deterministic hash in [0, 1). No wall clock, no unseeded randomness.
+@overflow(wrap)
+priv fn hash01(seed: u32) -> f32 {
+    let x = seed ^ (seed >> 13u32)
+    let y = x * 1274126177u32
+    let z = y ^ (y >> 16u32)
+    (z % 10000u32).to_f32() / 10000.0
+}
+
+priv fn lerp(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+
+priv fn slow_ease() -> bloodshot.Ease { bloodshot.Ease.Bezier { x1: 0.38, y1: 0.0, x2: 0.21, y2: 1.0 } }
+
+// Slow Bezier push (0..1) between two beats.
+priv fn push_u(t: u64, b0: u64, b1: u64) -> f32 {
+    bloodshot.ease_at(slow_ease(), bloodshot.ramp(t, bt(b0), bt(b1) - bt(b0)))
+}
+
+// Stepped snap punch-in (0..1) over ~8 frames.
+priv fn punch_u(t: u64, at_b: u64) -> f32 {
+    bloodshot.ease_at(bloodshot.Ease.snap(), bloodshot.ramp(t, bt(at_b), bloodshot.ms(130)))
+}
+
+// Decaying impact shake applied on top of a camera transform.
+priv fn shaken(x: bloodshot.gpu.LayerTransform, t: u64, at_b: u64, amp: f32) -> bloodshot.gpu.LayerTransform {
+    if t < bt(at_b) { return x }
+    let k = bloodshot.ramp(t, bt(at_b), bloodshot.ms(320))
+    let a = amp * (1.0 - k) * (1.0 - k)
+    let s = bloodshot.secs(t)
+    bloodshot.gpu.LayerTransform { tx: a * std.f32.sin(s * 95.0), ty: a * 0.6 * std.f32.cos(s * 83.0), ..x }
+}
+
+priv fn pad2(n: u64) -> str { if n < 10u64 { "0${n}" } else { "${n}" } }
+
+// HUD countdown: holds 04:00:00 until the rule is stated (beat 21), then decays to 00:00:00 at beat 120.
+priv fn hud_clock(t: u64) -> str {
+    let q = bloodshot.ramp(t, bt(21), bt(120) - bt(21))
+    let w = 1.0 - q
+    let rem = 14400.0 * w * w * w * w
+    let s = rem.to_u64()
+    "${pad2(s / 3600u64)}:${pad2((s % 3600u64) / 60u64)}:${pad2(s % 60u64)}"
+}
+
+priv fn draw_rect(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32 = 0.0) {
+    if w <= 0.1 || h <= 0.1 || fill.a <= 0.002 { return }
+    let _ = bloodshot.draw_panel(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { radius, fill })
+}
+
+priv fn draw_ring(mut v: ui.View<bloodshot.PreviewMsg>, key: str, cx: f32, cy: f32, r: f32, col: ui.Color, alpha: f32, line_w: f32) {
+    if r <= 2.0 || alpha <= 0.01 { return }
+    let _ = bloodshot.draw_panel(mut v, key, ui.Rect.new(cx - r, cy - r, r * 2.0, r * 2.0), bloodshot.PanelSpec {
+        radius: r, fill: ui.Color.clear(), border: ui.Color { a: alpha, ..col }, border_w: line_w
+    })
+}
+
+priv fn draw_grad(mut stage: bloodshot.Stage, x: f32, y: f32, w: f32, h: f32, top: ui.Color, bot: ui.Color, alpha: f32 = 1.0) {
+    stage.fill_quad_gradient([pt(x, y), pt(x + w, y), pt(x + w, y + h), pt(x, y + h)], [top, top, bot, bot], alpha)
+}
+
+priv fn draw_left_type(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, x: f32, y: f32, size_pt: f32, face: u8, ink: ui.Color, tracking_em: f32) {
+    let style = bloodshot.TypeStyle.new(size_pt, face, ink).tracking(tracking_em)
+    stage.type_line(mut v, key, text, bloodshot.StyledTextSpec { x, y, style })
+}
+
+priv fn draw_center_type(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, y: f32, size_pt: f32, face: u8, ink: ui.Color, tracking_em: f32) {
+    let style = bloodshot.TypeStyle.new(size_pt, face, ink).tracking(tracking_em)
+    let x = CX - style.width(text) * 0.5
+    stage.type_line(mut v, key, text, bloodshot.StyledTextSpec { x, y, style })
+}
+
+priv fn draw_letterbox(mut v: ui.View<bloodshot.PreviewMsg>) {
+    draw_rect(mut v, "lb_top", 0.0, 0.0, W, 38.0, INK)
+    draw_rect(mut v, "lb_bot", 0.0, H - 38.0, W, 38.0, INK)
+}
+
+// Directional ground shadow. Key light sits upper-left, so every shadow falls right and slightly down.
+priv fn draw_shadow(mut stage: bloodshot.Stage, x: f32, y: f32, w: f32, alpha: f32) {
+    stage.fill_polygon([
+        pt(x - w * 0.45, y - 1.0), pt(x + w * 0.45, y - 1.0), pt(x + w * 1.6, y + 5.0),
+        pt(x + w * 0.8, y + 7.0), pt(x - w * 0.55, y + 4.0),
+    ], SHADOW, alpha)
+}
+
+priv fn draw_beam(mut stage: bloodshot.Stage, ox: f32, oy: f32, tx: f32, ty: f32, spread: f32, col: ui.Color, alpha: f32) {
+    let tip_col = ui.Color { a: 0.34 * alpha, ..col }
+    let end_col = ui.Color { a: 0.0, ..col }
+    stage.fill_quad_gradient(
+        [pt(ox - 3.0, oy), pt(ox + 3.0, oy), pt(tx + spread, ty), pt(tx - spread, ty)],
+        [tip_col, tip_col, end_col, end_col],
+        1.0,
+    )
+}
+
+priv fn draw_streaks(mut stage: bloodshot.Stage, t_s: f32, count: u32, col: ui.Color, speed: f32, slant: f32, len: f32) {
+    for i in 0u32..count {
+        let seed = i * 431u32 + 19u32
+        let x0 = hash01(seed) * (W + 160.0) - 80.0
+        let y0 = hash01(seed + 1u32) * H
+        let py = (y0 + t_s * speed * (0.7 + 0.6 * hash01(seed + 2u32))) % (H + 40.0) - 20.0
+        let px = x0 - (py * slant * 0.25)
+        let alpha = 0.16 + 0.34 * hash01(seed + 3u32)
+        stage.fill_polygon([
+            pt(px, py), pt(px + 1.4, py), pt(px + 1.4 - slant, py + len), pt(px - slant, py + len),
+        ], col, alpha)
+    }
+}
+
+// Brass school bell: the story's micro-motif. `swing` is the rim sway in points.
+priv fn draw_bell(mut stage: bloodshot.Stage, x: f32, y: f32, s: f32, swing: f32, alpha: f32) {
+    stage.fill_polygon([
+        pt(x - 2.0 * s + swing * 0.15, y + 2.0 * s), pt(x + 2.0 * s + swing * 0.15, y + 2.0 * s),
+        pt(x + 5.0 * s + swing * 0.6, y + 8.0 * s), pt(x + 7.0 * s + swing, y + 12.0 * s),
+        pt(x - 7.0 * s + swing, y + 12.0 * s), pt(x - 5.0 * s + swing * 0.6, y + 8.0 * s),
+    ], BRASS, alpha)
+    stage.fill_polygon([
+        pt(x - 3.0 * s + swing * 0.5, y + 4.0 * s), pt(x - 1.0 * s + swing * 0.5, y + 4.0 * s),
+        pt(x - 3.0 * s + swing * 0.9, y + 11.0 * s), pt(x - 5.0 * s + swing * 0.9, y + 11.0 * s),
+    ], DAWN, alpha * 0.7)
+    stage.fill_polygon([
+        pt(x - 1.5 * s + swing * 1.3, y + 12.5 * s), pt(x + 1.5 * s + swing * 1.3, y + 12.5 * s),
+        pt(x + 1.5 * s + swing * 1.3, y + 14.5 * s), pt(x - 1.5 * s + swing * 1.3, y + 14.5 * s),
+    ], BRASS, alpha)
+}
+
+priv fn draw_skyline(
+    mut v: ui.View<bloodshot.PreviewMsg>,
+    mut stage: bloodshot.Stage,
+    base_y: f32,
+    scroll_x: f32,
+    count: u32,
+    seed_off: u32,
+    body_col: ui.Color,
+    win_col: ui.Color,
+    blackout_u: f32,
+    scale_h: f32,
+) {
+    let span = W + 220.0
+    for i in 0u32..count {
+        let seed = i * 97u32 + seed_off
+        let bw = 30.0 + hash01(seed + 1u32) * 52.0
+        let bh = (70.0 + hash01(seed + 2u32) * 210.0) * scale_h
+        let raw_x = (i.to_f32() / count.to_f32()) * span - scroll_x
+        let wrapped = raw_x - (raw_x / span).floor() * span
+        let bx = wrapped - 110.0
+        let by = base_y - bh
+        let bx_norm = ui.clamp01(bx / W)
+        draw_rect(mut v, "b_${seed_off}_${i}", bx, by, bw, bh + 18.0, body_col)
+        if hash01(seed + 3u32) > 0.62 {
+            let sw = bw * 0.44
+            draw_rect(mut v, "sp_${seed_off}_${i}", bx + (bw - sw) * 0.5, by - 22.0, sw, 22.0, body_col)
+        }
+        let lit: bool = bx_norm >= blackout_u
+        let rows = (bh / 26.0).to_u32()
+        for r in 1u32..rows {
+            if lit && hash01(seed * 13u32 + r * 29u32) > 0.56 {
+                let wy = by + r.to_f32() * 20.0
+                let wx = bx + 6.0 + hash01(seed + r * 7u32) * (bw - 18.0)
+                let wc = ui.Color { a: win_col.a * (0.45 + 0.55 * hash01(seed + r)), ..win_col }
+                stage.fill_polygon([pt(wx, wy), pt(wx + 8.0, wy), pt(wx + 8.0, wy + 5.0), pt(wx, wy + 5.0)], wc, 1.0)
+            }
+        }
+    }
+}
+
+// Hunched infected silhouette with grounded shadow and glowing eyes.
+priv fn draw_zombie(mut stage: bloodshot.Stage, x: f32, foot_y: f32, sc: f32, phase: f32, col: ui.Color, eye_a: f32) {
+    let lurch = std.f32.sin(phase) * 5.0 * sc
+    let bob = std.f32.sin(phase * 2.0).abs() * 3.0 * sc
+    let hy = foot_y - 68.0 * sc - bob
+    let torso_top = hy + 12.0 * sc
+    let hip_y = foot_y - 28.0 * sc
+    let stride = std.f32.sin(phase) * 10.0 * sc
+    draw_shadow(mut stage, x, foot_y, 30.0 * sc, 0.45)
+    stage.fill_polygon([
+        pt(x - 6.0 * sc, hip_y), pt(x + 1.0 * sc, hip_y),
+        pt(x - 3.0 * sc + stride, foot_y), pt(x - 10.0 * sc + stride, foot_y),
+    ], col, 1.0)
+    stage.fill_polygon([
+        pt(x + 1.0 * sc, hip_y), pt(x + 8.0 * sc, hip_y),
+        pt(x + 8.0 * sc - stride, foot_y), pt(x + 1.0 * sc - stride, foot_y),
+    ], col, 1.0)
+    stage.fill_polygon([
+        pt(x - 11.0 * sc + lurch, torso_top), pt(x + 13.0 * sc + lurch, torso_top + 4.0 * sc),
+        pt(x + 9.0 * sc, hip_y + 2.0 * sc), pt(x - 8.0 * sc, hip_y + 2.0 * sc),
+    ], col, 1.0)
+    stage.fill_polygon([
+        pt(x + 9.0 * sc + lurch, torso_top + 6.0 * sc), pt(x + 30.0 * sc + lurch, torso_top - 1.0 * sc),
+        pt(x + 30.0 * sc + lurch, torso_top + 5.0 * sc), pt(x + 8.0 * sc + lurch, torso_top + 13.0 * sc),
+    ], col, 1.0)
+    let hx = x + 6.0 * sc + lurch
+    stage.fill_polygon([
+        pt(hx - 7.0 * sc, hy - 7.0 * sc), pt(hx + 7.0 * sc, hy - 6.0 * sc),
+        pt(hx + 8.0 * sc, hy + 8.0 * sc), pt(hx - 6.0 * sc, hy + 8.0 * sc),
+    ], col, 1.0)
+    if eye_a > 0.01 {
+        stage.fill_polygon([
+            pt(hx + 2.0 * sc, hy - 1.0 * sc), pt(hx + 5.5 * sc, hy - 1.0 * sc),
+            pt(hx + 5.5 * sc, hy + 1.6 * sc), pt(hx + 2.0 * sc, hy + 1.6 * sc),
+        ], EYE, eye_a)
+    }
+}
+
+// Student silhouette. `kind`: 0 Aarav (flashlight), 1 Maya (ponytail), 2 Ken (cap+bat),
+// 3 Zara (radio antenna), 4 Leo (glasses + brass bell). `gait` 0 = stand, ~0.35 = sneak, 1 = sprint.
+priv fn draw_student(mut stage: bloodshot.Stage, x: f32, foot_y: f32, sc: f32, kind: u32, phase: f32, gait: f32, torch: bool, swing: f32, col: ui.Color, rim: ui.Color) {
+    let lean = 9.0 * gait * sc
+    let stride = std.f32.sin(phase) * 16.0 * gait * sc
+    let bob = std.f32.sin(phase * 2.0).abs() * 5.0 * gait * sc
+    let hy = foot_y - 78.0 * sc - bob
+    let sh_y = hy + 15.0 * sc
+    let hip_y = foot_y - 34.0 * sc
+    draw_shadow(mut stage, x, foot_y, 36.0 * sc, 0.5)
+    stage.fill_polygon([
+        pt(x - 6.0 * sc, hip_y), pt(x + 2.0 * sc, hip_y),
+        pt(x - 4.0 * sc - stride, foot_y), pt(x - 11.0 * sc - stride, foot_y),
+    ], col, 1.0)
+    stage.fill_polygon([
+        pt(x - 1.0 * sc, hip_y), pt(x + 7.0 * sc, hip_y),
+        pt(x + 8.0 * sc + stride, foot_y), pt(x + 1.0 * sc + stride, foot_y),
+    ], col, 1.0)
+    if kind != 2u32 {
+        stage.fill_polygon([
+            pt(x - 18.0 * sc + lean, sh_y + 2.0 * sc), pt(x - 6.0 * sc + lean, sh_y + 2.0 * sc),
+            pt(x - 8.0 * sc + lean * 0.4, hip_y - 2.0 * sc), pt(x - 19.0 * sc + lean * 0.4, hip_y - 2.0 * sc),
+        ], col, 1.0)
+    }
+    if kind == 3u32 {
+        stage.fill_polygon([
+            pt(x - 15.0 * sc + lean, sh_y + 2.0 * sc), pt(x - 13.0 * sc + lean, sh_y + 2.0 * sc),
+            pt(x - 11.0 * sc + lean, hy - 22.0 * sc), pt(x - 13.0 * sc + lean, hy - 22.0 * sc),
+        ], rim, 0.9)
+    }
+    stage.fill_polygon([
+        pt(x - 10.0 * sc + lean, sh_y), pt(x + 10.0 * sc + lean, sh_y),
+        pt(x + 8.0 * sc, hip_y + 2.0 * sc), pt(x - 9.0 * sc, hip_y + 2.0 * sc),
+    ], col, 1.0)
+    stage.fill_polygon([
+        pt(x + 8.5 * sc + lean, sh_y), pt(x + 11.0 * sc + lean, sh_y),
+        pt(x + 9.0 * sc, hip_y), pt(x + 7.0 * sc, hip_y),
+    ], rim, 0.72)
+    let hx = x + lean * 1.15
+    stage.fill_polygon([
+        pt(hx - 8.0 * sc, hy - 8.0 * sc), pt(hx + 8.0 * sc, hy - 8.0 * sc),
+        pt(hx + 8.0 * sc, hy + 8.0 * sc), pt(hx - 8.0 * sc, hy + 8.0 * sc),
+    ], col, 1.0)
+    if kind == 0u32 {
+        // Scarf tail streams behind the leader.
+        stage.fill_polygon([
+            pt(hx - 6.0 * sc, hy + 9.0 * sc), pt(hx + 6.0 * sc, hy + 9.0 * sc),
+            pt(hx - 16.0 * sc - lean, hy + 20.0 * sc), pt(hx - 22.0 * sc - lean, hy + 14.0 * sc),
+        ], rim, 0.9)
+    } else if kind == 1u32 {
+        stage.fill_polygon([
+            pt(hx - 7.0 * sc, hy - 3.0 * sc), pt(hx - 18.0 * sc, hy + 4.0 * sc),
+            pt(hx - 15.0 * sc, hy + 12.0 * sc), pt(hx - 7.0 * sc, hy + 3.0 * sc),
+        ], col, 1.0)
+    } else if kind == 2u32 {
+        stage.fill_polygon([
+            pt(hx - 8.0 * sc, hy - 8.0 * sc), pt(hx + 15.0 * sc, hy - 6.0 * sc),
+            pt(hx + 15.0 * sc, hy - 3.0 * sc), pt(hx - 8.0 * sc, hy - 3.0 * sc),
+        ], col, 1.0)
+        stage.fill_polygon([
+            pt(x + 2.0 * sc + lean, sh_y + 4.0 * sc), pt(x + 6.0 * sc + lean, sh_y + 4.0 * sc),
+            pt(x - 18.0 * sc + lean, hy - 26.0 * sc), pt(x - 24.0 * sc + lean, hy - 22.0 * sc),
+        ], col, 1.0)
+    } else if kind == 4u32 {
+        stage.fill_polygon([
+            pt(hx + 2.0 * sc, hy - 1.0 * sc), pt(hx + 7.5 * sc, hy - 1.0 * sc),
+            pt(hx + 7.5 * sc, hy + 1.8 * sc), pt(hx + 2.0 * sc, hy + 1.8 * sc),
+        ], PAPER, 0.92)
+        draw_bell(mut stage, x + 10.0 * sc + lean, sh_y + 14.0 * sc, 0.55 * sc, swing, 1.0)
+    }
+    if torch && kind == 0u32 {
+        draw_beam(mut stage, x + 12.0 * sc + lean, sh_y + 12.0 * sc, x + 230.0 * sc + lean, sh_y + 44.0 * sc, 48.0 * sc, AMBER, 0.85)
+    }
+}
+
+// Grade per act: teal-slate night, crimson chase, stripped-back silence, amber payoff.
+priv fn grade_for(t: u64) -> bloodshot.gpu.CinemaGrade {
+    if t < bt(49) {
+        bloodshot.gpu.CinemaGrade {
+            bloom_threshold: 0.62, bloom_radius_px: 40.0, bloom_intensity: 0.20
+            halation_intensity: 0.14, vignette: 0.36, grain: 0.022
+            ambient_rgb: ui.Color.srgb(10u8, 24u8, 30u8, 1.0), ambient_strength: 0.8
+        }
+    } else if t < bt(77) {
+        bloodshot.gpu.CinemaGrade.crimson_cinema()
+    } else if t < bt(93) {
+        bloodshot.gpu.CinemaGrade {
+            bloom_threshold: 0.8, bloom_radius_px: 24.0, bloom_intensity: 0.08
+            vignette: 0.52, grain: 0.03
+            ambient_rgb: ui.Color.srgb(14u8, 18u8, 32u8, 1.0), ambient_strength: 0.7
+        }
+    } else {
+        bloodshot.gpu.CinemaGrade {
+            bloom_threshold: 0.5, bloom_radius_px: 56.0, bloom_intensity: 0.34
+            halation_intensity: 0.40, vignette: 0.34, grain: 0.02
+            ambient_rgb: ui.Color.srgb(64u8, 34u8, 16u8, 1.0), ambient_strength: 0.9
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// SHOT 1 (beats 0-7): cold open. Low-angle wide, tiny heroes above a red horde. Snap punch at 6.
+// ---------------------------------------------------------------------------------------------
+priv fn shot_cold(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let t_s = bloodshot.secs(t)
+    let z = 1.04 + 0.05 * push_u(t, 0u64, 6u64) + 0.2 * punch_u(t, 6u64)
+    let cam = bloodshot.gpu.LayerTransform { sx: z, sy: z, anchor_x: 640.0, anchor_y: 320.0 }
+    stage.layer_begin(v, shaken(cam, t, 6u64, 9.0))
+    draw_grad(mut stage, 0.0, 0.0, W, H, NIGHT, CRIM_DARK)
+    draw_skyline(mut v, mut stage, 380.0, 0.0, 16u32, 11u32, TEAL_DARK, AMBER, 0.55, 0.9)
+    draw_rect(mut v, "roof", 500.0, 352.0, 470.0, 200.0, INK2)
+    draw_rect(mut v, "lip", 500.0, 346.0, 470.0, 6.0, ASH)
+    for i in 0u32..20u32 {
+        let zx = 10.0 + i.to_f32() * 27.0 + hash01(i * 19u32) * 9.0
+        let foot = 492.0 - (i % 3u32).to_f32() * 13.0
+        draw_zombie(mut stage, zx, foot, 0.95, t_s * 3.0 + i.to_f32() * 0.8, INK, 0.95)
+    }
+    draw_grad(mut stage, 0.0, 300.0, W, 240.0, ui.Color { a: 0.0, ..CRIM }, ui.Color { a: 0.30, ..CRIM }, 1.0)
+    for i in 0u32..5u32 {
+        draw_student(mut stage, 620.0 + i.to_f32() * 64.0, 348.0, 0.62, i, 0.0, 0.0, false, 0.0, INK, AMBER)
+    }
+    stage.layer_end(v)
+
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    let a = bloodshot.ramp(t, bt(1), bloodshot.ms(500))
+    draw_left_type(mut v, mut stage, "s1_k", "SOUTH CAMPUS  /  ROOFTOP", 64.0, 60.0, 12.0, ui.FACE_MEDIUM, ui.Color { a, ..AMBER }, 0.28)
+    draw_left_type(mut v, mut stage, "s1_t", "THE CITY FELL IN ONE NIGHT.", 64.0, 448.0, 24.0, ui.FACE_SEMIBOLD, ui.Color { a, ..PAPER }, 0.12)
+    draw_letterbox(mut v)
+    stage.layer_end(v)
+}
+
+// ---------------------------------------------------------------------------------------------
+// SHOT 2 (beats 7-21): rewind. Warm dusk, lateral parallax. Leo rings the bell: the motif plant.
+// ---------------------------------------------------------------------------------------------
+priv fn shot_rewind(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let t_s = bloodshot.secs(t)
+    let local = bloodshot.secs(t - bt(7))
+    let wave = bloodshot.ramp(t, bt(17), bt(4))
+    let cam = bloodshot.gpu.LayerTransform { sx: 1.08, sy: 1.08, anchor_x: CX, anchor_y: 300.0, tx: -local * 6.0 }
+    stage.layer_begin(v, cam)
+    draw_grad(mut stage, 0.0, 0.0, W, H, PLUM, DAWN)
+    draw_skyline(mut v, mut stage, 430.0, t_s * 8.0, 14u32, 23u32, ui.Color.srgb(64u8, 42u8, 70u8, 1.0), AMBER, wave, 0.8)
+    draw_skyline(mut v, mut stage, 470.0, t_s * 16.0, 13u32, 71u32, INK2, AMBER, wave, 1.05)
+    draw_rect(mut v, "ground", 0.0, 440.0, W + 200.0, 140.0, INK)
+    // Leo rings at beats 12 and 14 (sway decays after each pull).
+    let r1 = bloodshot.ramp(t, bt(12), bloodshot.ms(700))
+    let r2 = bloodshot.ramp(t, bt(14), bloodshot.ms(700))
+    let swing = 7.0 * std.f32.sin(t_s * 30.0) * ((1.0 - r1) * (if t >= bt(12) && t < bt(14) { 1.0 } else { 0.0 }) + (1.0 - r2) * (if t >= bt(14) { 1.0 } else { 0.0 }))
+    for i in 0u32..5u32 {
+        let x = 170.0 + i.to_f32() * 88.0 + local * 22.0
+        let sc = 1.05 + 0.08 * hash01(i * 7u32 + 3u32)
+        draw_student(mut stage, x, 456.0, sc, i, t_s * 4.0 + i.to_f32(), 0.35, false, swing, INK, AMBER)
+    }
+    let red = bloodshot.ramp(t, bt(18), bt(3))
+    draw_grad(mut stage, 0.0, 0.0, W, H, ui.Color { a: 0.0, ..CRIM }, ui.Color { a: 0.32 * red, ..CRIM }, 1.0)
+    stage.layer_end(v)
+
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    let a = bloodshot.ramp(t, bt(7), bloodshot.ms(300)) * (1.0 - bloodshot.ramp(t, bt(16), bloodshot.ms(300)))
+    draw_center_type(mut v, mut stage, "s2_k", "6 HOURS EARLIER", 92.0, 13.0, ui.FACE_MEDIUM, ui.Color { a, ..AMBER }, 0.32)
+    draw_center_type(mut v, mut stage, "s2_t", "06:02 PM", 112.0, 48.0, ui.FACE_SEMIBOLD, ui.Color { a, ..PAPER }, 0.08)
+    let b = bloodshot.ramp(t, bt(12), bloodshot.ms(200)) * (1.0 - bloodshot.ramp(t, bt(17), bloodshot.ms(300)))
+    draw_center_type(mut v, mut stage, "s2_bell", "LAST BELL OF THE DAY.", 150.0, 18.0, ui.FACE_MEDIUM, ui.Color { a: b, ..BRASS }, 0.22)
+    draw_letterbox(mut v)
+    stage.layer_end(v)
+}
+
+// ---------------------------------------------------------------------------------------------
+// SHOT 3 (beats 21-31): the rule. Split HUD + frame-within-frame. The bell pings, a head whips round.
+// ---------------------------------------------------------------------------------------------
+priv fn shot_rule(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let t_s = bloodshot.secs(t)
+    let z = 1.04 + 0.10 * punch_u(t, 27u64)
+    let cam = bloodshot.gpu.LayerTransform { sx: z, sy: z, anchor_x: 700.0, anchor_y: 270.0 }
+    stage.layer_begin(v, cam)
+    draw_grad(mut stage, 0.0, 0.0, W, H, NIGHT, TEAL_DARK)
+    // Left: Leo, big and close, bell in hand.
+    let ping = if t >= bt(27) { 1.0 } else { 0.0 }
+    let shake = 6.0 * std.f32.sin(t_s * 60.0) * ping * (1.0 - bloodshot.ramp(t, bt(27), bloodshot.ms(600)))
+    draw_student(mut stage, 210.0, 470.0, 2.3, 4u32, 0.0, 0.0, false, shake, INK2, AMBER)
+    // Right: the window frame holding the infected.
+    draw_rect(mut v, "win_out", 520.0, 84.0, 392.0, 376.0, ASH)
+    draw_rect(mut v, "win_in", 526.0, 90.0, 380.0, 364.0, SLATE)
+    draw_grad(mut stage, 526.0, 90.0, 380.0, 364.0, SLATE, ui.Color.srgb(22u8, 24u8, 40u8, 1.0), 1.0)
+    let snap = bloodshot.ease_at(bloodshot.Ease.snap(), bloodshot.ramp(t, bt(27), bloodshot.ms(110)))
+    let zx = 690.0 - 46.0 * snap
+    draw_zombie(mut stage, zx, 440.0, 2.0, 0.6 + t_s * 0.7 * (1.0 - snap), INK, 0.5 + 0.5 * snap)
+    // Sound ripples radiate from the bell across the frame.
+    for k in 0u32..4u32 {
+        let start = bt(27) + bloodshot.ms(140) * k.to_u64()
+        if t >= start {
+            let u = bloodshot.ramp(t, start, bloodshot.ms(900))
+            draw_ring(mut v, "rip_${k}", 252.0, 345.0, 20.0 + 300.0 * u, AMBER, 0.7 * (1.0 - u), 2.0)
+        }
+    }
+    stage.layer_end(v)
+
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    let a = bloodshot.ramp(t, bt(21), bloodshot.ms(300))
+    draw_left_type(mut v, mut stage, "s3_hud", hud_clock(t), 64.0, 64.0, 54.0, ui.FACE_SEMIBOLD, ui.Color { a, ..PAPER }, 0.04)
+    draw_left_type(mut v, mut stage, "s3_tag", "UNTIL EXTRACTION", 66.0, 126.0, 12.0, ui.FACE_MEDIUM, ui.Color { a, ..AMBER }, 0.30)
+    let b = bloodshot.ramp(t, bt(23), bloodshot.ms(300))
+    draw_left_type(mut v, mut stage, "s3_r", "RULE 01", 64.0, 432.0, 12.0, ui.FACE_MEDIUM, ui.Color { a: b, ..CRIM }, 0.32)
+    draw_left_type(mut v, mut stage, "s3_rule", "THEY HUNT BY SOUND.", 64.0, 448.0, 24.0, ui.FACE_SEMIBOLD, ui.Color { a: b, ..PAPER }, 0.10)
+    draw_letterbox(mut v)
+    stage.layer_end(v)
+}
+
+// ---------------------------------------------------------------------------------------------
+// SHOT 4 (beats 31-49): stealth escalation. Silent file through the street. Glass crunches at 46.
+// ---------------------------------------------------------------------------------------------
+priv fn shot_stealth(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let t_s = bloodshot.secs(t)
+    if t >= bt(46) {
+        // ECU: two glowing eyes open in the dark.
+        let u = bloodshot.ramp(t, bt(46), bt(3))
+        let pulse = 0.7 + 0.3 * std.f32.sin(t_s * 14.0)
+        let sc = 1.0 + 0.5 * u
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform { sx: sc, sy: sc, anchor_x: CX, anchor_y: 250.0 })
+        draw_grad(mut stage, 0.0, 0.0, W, H, INK, NIGHT)
+        for e in 0u32..2u32 {
+            let ex = 330.0 + e.to_f32() * 230.0
+            stage.fill_polygon([pt(ex - 70.0, 252.0), pt(ex, 222.0), pt(ex + 70.0, 246.0), pt(ex, 268.0)], EYE, 0.9 * pulse)
+            stage.fill_polygon([pt(ex - 12.0, 236.0), pt(ex + 12.0, 236.0), pt(ex + 12.0, 258.0), pt(ex - 12.0, 258.0)], INK, 1.0)
+        }
+        stage.layer_end(v)
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+        draw_letterbox(mut v)
+        stage.layer_end(v)
+        return
+    }
+    let local = bloodshot.secs(t - bt(31))
+    let scroll = local * 38.0
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { sx: 1.06, sy: 1.06, anchor_x: CX, anchor_y: 300.0 })
+    draw_grad(mut stage, 0.0, 0.0, W, H, NIGHT, SLATE)
+    draw_skyline(mut v, mut stage, 420.0, scroll * 0.3, 15u32, 5u32, TEAL_DARK, AMBER, 1.0, 0.8)
+    draw_rect(mut v, "street", 0.0, 440.0, W + 200.0, 140.0, INK)
+    draw_rect(mut v, "curb", 0.0, 436.0, W + 200.0, 5.0, ASH)
+    // Parked cars drift past at foreground speed; idle infected stand between them.
+    for c in 0u32..5u32 {
+        let wx = 160.0 + c.to_f32() * 330.0 - scroll
+        draw_rect(mut v, "car_${c}", wx, 404.0, 120.0, 32.0, INK2, 6.0)
+        draw_rect(mut v, "cab_${c}", wx + 24.0, 384.0, 66.0, 24.0, INK2, 6.0)
+    }
+    for i in 0u32..5u32 {
+        let wx = 300.0 + i.to_f32() * 290.0 - scroll
+        draw_zombie(mut stage, wx, 452.0, 1.0, 0.4 + i.to_f32() + t_s * 0.5, INK, 0.5)
+    }
+    let torch_on: bool = t >= bt(36)
+    for i in 0u32..5u32 {
+        let x = 200.0 + i.to_f32() * 78.0
+        draw_student(mut stage, x, 470.0, 1.18, i, t_s * 3.0 + i.to_f32() * 0.6, 0.35, torch_on, 0.0, INK2, AMBER)
+    }
+    if t >= bt(45) {
+        // Ken's boot meets glass: shards and one ring.
+        let u = bloodshot.ramp(t, bt(45), bloodshot.ms(600))
+        for s in 0u32..6u32 {
+            let sx = 318.0 + hash01(s * 3u32) * 40.0
+            let sy = 470.0 - 16.0 * u * hash01(s * 5u32 + 1u32)
+            stage.fill_polygon([pt(sx, sy), pt(sx + 5.0, sy + 2.0), pt(sx + 1.0, sy + 6.0)], PAPER, 1.0 - u * 0.5)
+        }
+        draw_ring(mut v, "crunch", 330.0, 470.0, 12.0 + 260.0 * u, PAPER, 0.7 * (1.0 - u), 2.0)
+    }
+    stage.layer_end(v)
+
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    let a = bloodshot.ramp(t, bt(32), bloodshot.ms(250)) * (1.0 - bloodshot.ramp(t, bt(37), bloodshot.ms(300)))
+    draw_center_type(mut v, mut stage, "s4_nt", "NO TALKING.", 112.0, 40.0, ui.FACE_SEMIBOLD, ui.Color { a, ..PAPER }, 0.14)
+    draw_left_type(mut v, mut stage, "s4_hud", hud_clock(t), 760.0, 60.0, 22.0, ui.FACE_SEMIBOLD, ui.Color { a: 0.9, ..AMBER }, 0.08)
+    draw_letterbox(mut v)
+    stage.layer_end(v)
+}
+
+// ---------------------------------------------------------------------------------------------
+// SHOT 5 (beats 49-65): chase escalation. Palette flips to crimson. Whip in, RUN. punch, impact at 56.
+// ---------------------------------------------------------------------------------------------
+priv fn shot_chase(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let t_s = bloodshot.secs(t)
+    let whip = 1.0 - bloodshot.ease_at(bloodshot.Ease.whip(), bloodshot.ramp(t, bt(49), bloodshot.ms(220)))
+    let cam = bloodshot.gpu.LayerTransform { sx: 1.1, sy: 1.1, anchor_x: CX, anchor_y: 330.0, tx: -70.0 * whip }
+    stage.layer_begin(v, shaken(cam, t, 56u64, 10.0))
+    draw_grad(mut stage, 0.0, 0.0, W, H, NIGHT, CRIM_DARK)
+    draw_skyline(mut v, mut stage, 410.0, t_s * 95.0, 15u32, 41u32, ui.Color.srgb(40u8, 18u8, 32u8, 1.0), CRIM, 0.7, 0.88)
+    draw_rect(mut v, "deck", 0.0, 410.0, W + 200.0, 140.0, INK)
+    for p in 0u32..10u32 {
+        let px = p.to_f32() * 120.0 - (t_s * 260.0) % 120.0
+        draw_rect(mut v, "post_${p}", px, 358.0, 6.0, 56.0, ASH)
+    }
+    draw_rect(mut v, "rail", 0.0, 358.0, W + 200.0, 4.0, ASH)
+    for i in 0u32..9u32 {
+        let zx = 30.0 + i.to_f32() * 32.0 + 40.0 * bloodshot.ramp(t, bt(49), bt(16))
+        draw_zombie(mut stage, zx, 426.0, 0.9 + hash01(i * 17u32) * 0.25, t_s * 8.5 + i.to_f32() * 0.7, INK, 1.0)
+    }
+    for i in 0u32..5u32 {
+        let x = 430.0 + i.to_f32() * 80.0 + 40.0 * bloodshot.ramp(t, bt(49), bt(16))
+        draw_student(mut stage, x, 424.0, 1.08, i, t_s * 12.0 + i.to_f32() * 1.1, 1.0, false, 6.0 * std.f32.sin(t_s * 24.0), INK2, AMBER)
+    }
+    draw_streaks(mut stage, t_s, 52u32, PAPER, 460.0, 18.0, 18.0)
+    let flash = bloodshot.flash(t, bt(56), bloodshot.ms(260))
+    draw_grad(mut stage, 0.0, 0.0, W, H, ui.Color { a: 0.3 * flash, ..AMBER }, ui.Color { a: 0.3 * flash, ..CRIM }, 1.0)
+    stage.layer_end(v)
+
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    draw_left_type(mut v, mut stage, "s5_hud", hud_clock(t), 760.0, 60.0, 22.0, ui.FACE_SEMIBOLD, ui.Color { a: 0.95, ..CRIM }, 0.08)
+    draw_letterbox(mut v)
+    stage.layer_end(v)
+
+    if t >= bt(52) {
+        let k = bloodshot.ramp(t, bt(52), bloodshot.ms(180))
+        let sc = 1.3 - 0.3 * bloodshot.ease_at(bloodshot.Ease.snap(), k)
+        let fade = 1.0 - bloodshot.ramp(t, bt(56), bloodshot.ms(300))
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform { anchor_x: CX, anchor_y: 200.0, sx: sc, sy: sc, opacity: k * fade })
+        draw_center_type(mut v, mut stage, "s5_run", "RUN.", 128.0, 112.0, ui.FACE_SEMIBOLD, PAPER, 0.06)
+        stage.layer_end(v)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// SHOT 6 (beats 65-77): separation. Dutch tilt, gate slams, Leo left behind. Impact shake on 65.
+// ---------------------------------------------------------------------------------------------
+priv fn shot_gate(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let t_s = bloodshot.secs(t)
+    let cam = bloodshot.gpu.LayerTransform { sx: 1.16, sy: 1.16, anchor_x: 400.0, anchor_y: 330.0, rotate_deg: 8.0 }
+    stage.layer_begin(v, shaken(cam, t, 65u64, 14.0))
+    draw_grad(mut stage, 0.0, 0.0, W, H, NIGHT, CRIM_DARK)
+    draw_rect(mut v, "deck", 0.0, 420.0, W + 200.0, 140.0, INK)
+    // Gate drops at beat 65 between Leo and the others.
+    let drop = bloodshot.ease_at(bloodshot.Ease.snap(), bloodshot.ramp(t, bt(65), bloodshot.ms(200)))
+    for b in 0u32..9u32 {
+        draw_rect(mut v, "bar_${b}", 520.0 + b.to_f32() * 20.0, 40.0, 9.0, 390.0 * drop, ASH)
+    }
+    draw_rect(mut v, "beam", 510.0, 34.0, 190.0, 10.0 + 6.0 * drop, ASH)
+    // Four survivors run on, small and far behind the bars.
+    for i in 0u32..4u32 {
+        let x = 650.0 + i.to_f32() * 50.0 + (t_s - bloodshot.secs(bt(65))) * 40.0
+        draw_student(mut stage, x, 430.0, 0.8, i, t_s * 12.0 + i.to_f32(), 1.0, false, 0.0, INK2, AMBER)
+    }
+    // Leo down on the near side, the horde closing from the left.
+    draw_student(mut stage, 330.0, 440.0, 1.6, 4u32, 0.0, 0.0, false, 3.0 * std.f32.sin(t_s * 20.0), INK2, AMBER)
+    for i in 0u32..6u32 {
+        let zx = -140.0 + i.to_f32() * 52.0 + 120.0 * bloodshot.ramp(t, bt(65), bt(12))
+        draw_zombie(mut stage, zx, 444.0, 1.3, t_s * 6.0 + i.to_f32(), INK, 1.0)
+    }
+    stage.layer_end(v)
+
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    let a = bloodshot.ramp(t, bt(69), bloodshot.ms(160))
+    draw_left_type(mut v, mut stage, "s6_cry", "LEO!", 620.0, 92.0, 56.0, ui.FACE_SEMIBOLD, ui.Color { a, ..CRIM }, 0.08)
+    draw_letterbox(mut v)
+    stage.layer_end(v)
+}
+
+// ---------------------------------------------------------------------------------------------
+// SHOT 7 (beats 77-93): darkest beat. Tower window, Leo alone, audio silent, slow push-in.
+// ---------------------------------------------------------------------------------------------
+priv fn shot_dark(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let t_s = bloodshot.secs(t)
+    let z = 1.0 + 0.14 * push_u(t, 77u64, 93u64)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { sx: z, sy: z, anchor_x: CX, anchor_y: 300.0 })
+    draw_grad(mut stage, 0.0, 0.0, W, H, INK, NIGHT)
+    // Tower window: the frame within the frame.
+    draw_rect(mut v, "tw_out", 292.0, 64.0, 376.0, 420.0, ASH, 6.0)
+    draw_rect(mut v, "tw_in", 300.0, 72.0, 360.0, 404.0, TEAL_DARK, 4.0)
+    draw_grad(mut stage, 300.0, 72.0, 360.0, 404.0, SLATE, NIGHT, 1.0)
+    // Far below: the horde as faint green dots.
+    for i in 0u32..26u32 {
+        let dx = 312.0 + hash01(i * 31u32) * 336.0
+        let dy = 420.0 + hash01(i * 17u32 + 5u32) * 40.0
+        draw_rect(mut v, "dot_${i}", dx, dy, 3.0, 2.0, EYE, 2.0)
+    }
+    // Leo, close and still, bell trembling against his chest.
+    let tremble = 1.6 * std.f32.sin(t_s * 44.0)
+    draw_student(mut stage, 480.0, 470.0, 3.0, 4u32, 0.0, 0.0, false, tremble, INK, AMBER)
+    stage.layer_end(v)
+
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    draw_left_type(mut v, mut stage, "s7_hud", hud_clock(t), 760.0, 60.0, 22.0, ui.FACE_SEMIBOLD, ui.Color { a: 0.8, ..MUTED }, 0.08)
+    let a = bloodshot.ramp(t, bt(84), bloodshot.ms(600))
+    draw_center_type(mut v, mut stage, "s7_txt", "IF IT RINGS, THEY COME.", 452.0, 20.0, ui.FACE_MEDIUM, ui.Color { a, ..PAPER }, 0.16)
+    draw_letterbox(mut v)
+    stage.layer_end(v)
+}
+
+// ---------------------------------------------------------------------------------------------
+// SHOT 8 (beats 93-111): payoff. The bell rings, the horde turns to the tower, four cross to the gate.
+// ---------------------------------------------------------------------------------------------
+priv fn shot_payoff(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let t_s = bloodshot.secs(t)
+    let z = 1.04 + 0.16 * (1.0 - punch_u(t, 93u64)) + 0.0
+    let pan = lerp(-60.0, 60.0, push_u(t, 95u64, 109u64))
+    let cam = bloodshot.gpu.LayerTransform { sx: z, sy: z, anchor_x: CX, anchor_y: 300.0, tx: pan }
+    stage.layer_begin(v, shaken(cam, t, 93u64, 12.0))
+    draw_grad(mut stage, 0.0, 0.0, W, H, PLUM, AMBER)
+    draw_skyline(mut v, mut stage, 430.0, 0.0, 14u32, 17u32, ui.Color.srgb(70u8, 40u8, 62u8, 1.0), AMBER, 0.0, 0.8)
+    draw_rect(mut v, "ground", 0.0, 440.0, W + 200.0, 140.0, INK)
+    // Clock tower on the left with the bell swinging at its crown.
+    draw_rect(mut v, "tower", 60.0, 150.0, 110.0, 300.0, INK2)
+    draw_rect(mut v, "crown", 50.0, 128.0, 130.0, 26.0, INK2)
+    let sw = 22.0 * std.f32.sin(t_s * 16.0) * (1.0 - 0.6 * bloodshot.ramp(t, bt(93), bt(16)))
+    draw_bell(mut stage, 115.0, 150.0, 2.4, sw, 1.0)
+    for k in 0u32..8u32 {
+        let start = bt(93) + bt(1) * k.to_u64()
+        if t >= start {
+            let u = bloodshot.ramp(t, start, bloodshot.ms(1100))
+            draw_ring(mut v, "pk_${k}", 115.0, 176.0, 16.0 + 330.0 * u, AMBER, 0.75 * (1.0 - u), 2.5)
+        }
+    }
+    // The horde turns and surges left toward the sound.
+    let surge = bloodshot.ramp(t, bt(95), bt(14))
+    for i in 0u32..12u32 {
+        let zx = 720.0 - i.to_f32() * 44.0 - 330.0 * surge + hash01(i * 13u32) * 14.0
+        draw_zombie(mut stage, zx, 452.0, 1.1 + hash01(i * 3u32) * 0.2, t_s * 6.0 + i.to_f32(), INK, 1.0)
+    }
+    // Four survivors sprint right to the gate.
+    let run = bloodshot.ramp(t, bt(95), bt(15))
+    for i in 0u32..4u32 {
+        let x = 300.0 + i.to_f32() * 48.0 + 520.0 * run
+        draw_student(mut stage, x, 470.0, 1.0, i, t_s * 12.0 + i.to_f32() * 1.2, 1.0, false, 0.0, INK2, AMBER)
+    }
+    draw_rect(mut v, "gate_l", 900.0, 300.0, 8.0, 170.0, ASH)
+    draw_rect(mut v, "gate_r", 946.0, 300.0, 8.0, 170.0, ASH)
+    draw_rect(mut v, "gate_t", 900.0, 292.0, 54.0, 8.0, AMBER)
+    let flash = bloodshot.flash(t, bt(93), bloodshot.ms(300))
+    draw_grad(mut stage, 0.0, 0.0, W, H, ui.Color { a: 0.35 * flash, ..AMBER }, ui.Color { a: 0.35 * flash, ..DAWN }, 1.0)
+    stage.layer_end(v)
+
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    draw_left_type(mut v, mut stage, "s8_hud", hud_clock(t), 760.0, 60.0, 22.0, ui.FACE_SEMIBOLD, ui.Color { a: 0.95, ..AMBER }, 0.08)
+    draw_letterbox(mut v)
+    stage.layer_end(v)
+
+    if t < bt(98) {
+        let k = bloodshot.ramp(t, bt(93), bloodshot.ms(160))
+        let sc = 1.3 - 0.3 * bloodshot.ease_at(bloodshot.Ease.snap(), k)
+        let fade = 1.0 - bloodshot.ramp(t, bt(96), bloodshot.ms(500))
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform { anchor_x: CX, anchor_y: 200.0, sx: sc, sy: sc, opacity: k * fade })
+        draw_center_type(mut v, mut stage, "s8_ring", "RING.", 140.0, 104.0, ui.FACE_SEMIBOLD, PAPER, 0.08)
+        stage.layer_end(v)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// SHOT 9 (beats 111-120): stinger. Dawn at the gate, all five together. The bell rings again.
+// ---------------------------------------------------------------------------------------------
+priv fn shot_stinger(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let t_s = bloodshot.secs(t)
+    let z = 1.02 + 0.03 * push_u(t, 111u64, 120u64)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { sx: z, sy: z, anchor_x: CX, anchor_y: 300.0 })
+    draw_grad(mut stage, 0.0, 0.0, W, H, PLUM, DAWN)
+    draw_skyline(mut v, mut stage, 440.0, 0.0, 13u32, 61u32, ui.Color.srgb(96u8, 60u8, 86u8, 1.0), AMBER, 0.0, 0.7)
+    draw_rect(mut v, "ground", 0.0, 440.0, W + 200.0, 140.0, INK)
+    // The far tower and the answering ring.
+    draw_rect(mut v, "tower", 70.0, 260.0, 40.0, 180.0, INK2)
+    draw_bell(mut stage, 90.0, 256.0, 1.0, 6.0 * std.f32.sin(t_s * 14.0) * (if t >= bt(113) { 1.0 } else { 0.0 }), 1.0)
+    if t >= bt(113) {
+        let u = bloodshot.ramp(t, bt(113), bloodshot.ms(1400))
+        draw_ring(mut v, "ans", 90.0, 270.0, 10.0 + 280.0 * u, BRASS, 0.7 * (1.0 - u), 2.0)
+    }
+    // Five together at the gate, breathing, long shadows to the right.
+    draw_rect(mut v, "gate_l", 700.0, 290.0, 8.0, 150.0, ASH)
+    draw_rect(mut v, "gate_r", 860.0, 290.0, 8.0, 150.0, ASH)
+    draw_rect(mut v, "gate_t", 700.0, 282.0, 168.0, 8.0, AMBER)
+    for i in 0u32..5u32 {
+        let breathe = std.f32.sin(t_s * 2.2 + i.to_f32()) * 1.2
+        draw_student(mut stage, 330.0 + i.to_f32() * 64.0, 452.0 + breathe * 0.3, 1.2, i, 0.0, 0.0, false, 0.0, INK2, AMBER)
+    }
+    stage.layer_end(v)
+
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    draw_left_type(mut v, mut stage, "s9_hud", hud_clock(t), 760.0, 60.0, 22.0, ui.FACE_SEMIBOLD, ui.Color { a: 0.95, ..AMBER }, 0.08)
+    draw_letterbox(mut v)
+    stage.layer_end(v)
+
+    if t >= bt(114) {
+        let k = bloodshot.ease_at(bloodshot.Ease.snap(), bloodshot.ramp(t, bt(114), bloodshot.ms(380)))
+        let sc = 1.18 - 0.18 * k
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform { anchor_x: CX, anchor_y: 200.0, sx: sc, sy: sc, opacity: k })
+        draw_center_type(mut v, mut stage, "t_main", "LAST BELL", 120.0, 112.0, ui.FACE_SEMIBOLD, PAPER, 0.06)
+        stage.layer_effect(bloodshot.gpu.LayerEffect.drop_shadow(bloodshot.gpu.DropShadow {
+            radius_px: 0.0, spread_px: 3.0, dx_px: 0.0, dy_px: 0.0, tint: INK
+        }))
+        stage.layer_end(v)
+    }
+    if t >= bt(117) {
+        let a = bloodshot.ramp(t, bt(117), bloodshot.ms(500))
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+        draw_center_type(mut v, mut stage, "t_sub", "WHO IS RINGING IT?", 236.0, 18.0, ui.FACE_MEDIUM, ui.Color { a, ..CRIM }, 0.32)
+        stage.layer_end(v)
+    }
+}
+
+@derive(Copy)
+pub struct TrailerRig { pub active: bool }
+
+impl bloodshot.Painter for TrailerRig {
+    fn draw(r: TrailerRig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let _ = r
+        let t = sample.t_ns
+        let root_st = v.style(ui.Style { bg: .Some(NIGHT) })
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            stage.set_cinema_grade(grade_for(t))
+            if t < bt(7) {
+                shot_cold(mut v, mut stage, t)
+            } else if t < bt(21) {
+                shot_rewind(mut v, mut stage, t)
+            } else if t < bt(31) {
+                shot_rule(mut v, mut stage, t)
+            } else if t < bt(49) {
+                shot_stealth(mut v, mut stage, t)
+            } else if t < bt(65) {
+                shot_chase(mut v, mut stage, t)
+            } else if t < bt(77) {
+                shot_gate(mut v, mut stage, t)
+            } else if t < bt(93) {
+                shot_dark(mut v, mut stage, t)
+            } else if t < bt(111) {
+                shot_payoff(mut v, mut stage, t)
+            } else {
+                shot_stinger(mut v, mut stage, t)
+            }
+        }
+    }
+}
+
+priv fn build_audio(wav: str) needs { std.sys.Fs } fails { bloodshot.Error } {
+    let g = clock()
+    let tr = audio.sfx.Track.new(g.beat_ns(TOTAL_BEATS), 48000u32)
+    // Shot 1: low pulse, punch-in impact on the snap.
+    tr.add_cinema_impact(g.beat_s(0), 0.55, -12.0)
+    tr.add_anticipation_riser(g.beat_s(6), 1.2, -20.0)
+    tr.add_cinema_impact(g.beat_s(6), 0.8, -4.0)
+    // Shot 2: the bell is rung twice (motif plant), then a riser into the rule.
+    tr.add_harmonic_tick(g.beat_s(12), 1568.0, 0.3, -11.0)
+    tr.add_harmonic_tick(g.beat_s(14), 1568.0, 0.3, -11.0)
+    tr.add_anticipation_riser(g.beat_s(21), 1.6, -16.0)
+    // Shot 3: the ping that wakes the infected.
+    tr.add_cinema_impact(g.beat_s(21), 0.9, -6.0)
+    tr.add_harmonic_tick(g.beat_s(27), 1568.0, -0.2, -8.0)
+    tr.add_cinema_impact(g.beat_s(27), 1.1, -5.0)
+    // Shot 4: sparse whisper ticks, then the glass.
+    for b in 32u64..45u64 {
+        if b % 3u64 == 0u64 {
+            tr.add_harmonic_tick(g.beat_s(b), 440.0, 0.0, -26.0)
+        }
+    }
+    tr.add_harmonic_tick(g.beat_s(45), 2400.0, 0.2, -12.0)
+    tr.add_cinema_impact(g.beat_s(45), 1.6, -8.0)
+    tr.add_anticipation_riser(g.beat_s(49), 1.4, -16.0)
+    // Shot 5: chase pulse and hits.
+    tr.add_cinema_impact(g.beat_s(49), 0.95, -3.0)
+    for b in 50u64..64u64 {
+        tr.add_harmonic_tick(g.beat_s(b), 82.0, 0.0, -15.0)
+    }
+    tr.add_cinema_impact(g.beat_s(52), 1.05, -5.0)
+    tr.add_cinema_impact(g.beat_s(56), 0.7, -2.5)
+    // Shot 6: the gate.
+    tr.add_cinema_impact(g.beat_s(65), 0.6, -2.0)
+    // Shot 7 (beats 77-93): deliberate silence.
+    tr.add_anticipation_riser(g.beat_s(93), 0.45, -22.0)
+    // Shot 8: the bell peals every beat and fades.
+    tr.add_cinema_impact(g.beat_s(93), 0.75, -2.0)
+    for k in 0u64..8u64 {
+        let lvl: f32 = -7.0 - k.to_f32() * 1.6
+        tr.add_harmonic_tick(g.beat_s(93 + k), 1568.0, 0.0, lvl)
+    }
+    // Shot 9: the answering ring, then the title slam.
+    tr.add_harmonic_tick(g.beat_s(113), 1568.0, -0.5, -10.0)
+    tr.add_cinema_impact(g.beat_s(114), 0.6, -2.5)
+    bloodshot.write_wav_i16(wav, tr.master_clean(-20.0, -1.8))?
+}
+
+priv fn build_scene(path: Option<str>) -> bloodshot.Scene<TrailerRig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let g = clock()
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("ColdOpen")
+    seq.seek(bt(7))
+    let _ = seq.beat("Rewind")
+    seq.seek(bt(21))
+    let _ = seq.beat("Rule")
+    seq.seek(bt(31))
+    let _ = seq.beat("Stealth")
+    seq.seek(bt(49))
+    let _ = seq.beat("Chase")
+    seq.seek(bt(65))
+    let _ = seq.beat("Gate")
+    seq.seek(bt(77))
+    let _ = seq.beat("Darkest")
+    seq.seek(bt(93))
+    let _ = seq.beat("Payoff")
+    seq.seek(bt(111))
+    let _ = seq.beat("Stinger")
+    seq.seek(g.beat_ns(TOTAL_BEATS))
+
+    let clips: Vec<bloodshot.AudioClip> = match path {
+        .Some(wav) => {
+            build_audio(wav)?
+            [bloodshot.AudioClip.single(wav)]
+        }
+        .None => []
+    }
+
+    bloodshot.Scene<TrailerRig> {
+        title: "LAST BELL (60s)"
+        duration_ns: g.beat_ns(TOTAL_BEATS)
+        tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec {
+            deep: true
+            shutter_samples: bloodshot.SubSamples(8u8)
+            ..bloodshot.CanvasSpec.hd1080p60()
+        }
+        rig: TrailerRig { active: true }
+        auto_glide: true
+        cuts: [bt(7), bt(21), bt(31), bt(46), bt(49), bt(65), bt(77), bt(93), bt(111)]
+        whips: [bloodshot.Span { start_ns: bt(49), end_ns: bt(49) + bloodshot.ms(240) }]
+        holds: [bloodshot.Span { start_ns: bt(118), end_ns: g.beat_ns(TOTAL_BEATS) }]
+        audio: clips
+    }
+}
+
+pub fn last_bell_trailer() -> bloodshot.Scene<TrailerRig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    build_scene(.Some("target/last_bell_trailer.wav"))?
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        if !opts.uses_audio() {
+            return bloodshot.run_scene_cli(build_scene(.None)?, opts)
+        }
+        let tmp_dir = std.sys.temp_dir()
+        let (pid, nonce) = std.sys.Fs.temp_seed("last-bell-trailer")
+        let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-last-bell-${pid}-${nonce}.wav")
+        defer { std.sys.Fs.remove(wav) ?? () }
+        bloodshot.run_scene_cli(build_scene(.Some(wav.clone()))?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("LAST BELL: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}
